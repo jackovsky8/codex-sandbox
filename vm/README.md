@@ -10,7 +10,7 @@ Run `make vm-create` as your desktop user. Enter a unique console password priva
 
 Log in as vmadmin, run `cloud-init status --wait --long` and inspect /var/log/cloud-init-output.log if installation fails. The installer copy is /root/provision. Retry with `sudo bash /root/provision/vm/bootstrap.sh`. Keep that copy under administrator control.
 
-Use `make vm-status`, `make vm-stop` (ACPI shutdown), `make vm-start` (headless), and `make vm-console` (separate UI). After shutdown `make vm-destroy` requires the exact deletion confirmation. It deletes the VM, workspace and local state. Back up work first. If creation failed before registration, inspect the private state directory and move it aside before retrying.
+Use `make vm-status`, `make vm-stop` (ACPI shutdown), `make vm-start` (headless), and `make vm-console` (separate UI). After shutdown `make vm-destroy` requires the exact deletion confirmation. It deletes the VM, workspace and local state. Back up work first. Cancelling the password prompt or interrupting the download allows an immediate retry with `make vm-create`. Empty directories left by older versions are removed automatically. If a nonempty directory lacks a machine ID, inspect the files and VirtualBox registry before moving it aside. The destroy command preserves those files.
 
 ## Proxmox or cloud guest
 

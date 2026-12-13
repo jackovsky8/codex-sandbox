@@ -18,6 +18,24 @@ vbox() { VBoxManage "$@"; }
     echo 'Run VirtualBox as your desktop user.' >&2
     exit 1
 }
+# Older versions created an empty directory before prompting for a password.
+if [[ ! -e $state/machine-id && ! -L $state/machine-id ]]; then
+    case "$1" in
+    create) rmdir -- "$state" 2>/dev/null || true ;;
+    destroy)
+        if [[ ! -e $state ]] || rmdir -- "$state" 2>/dev/null; then
+            echo "No VM data remains in $state"
+            exit 0
+        fi
+        echo "Missing machine-id. Preserving incomplete VM data in $state. Inspect it before moving it aside." >&2
+        exit 1
+        ;;
+    *)
+        echo "No machine-id for $VM_NAME. Run make vm-create to provision it." >&2
+        exit 1
+        ;;
+    esac
+fi
 if [[ $1 == create ]]; then
     for cmd in VBoxManage qemu-img genisoimage python3 openssl gpgv curl; do command -v "$cmd" >/dev/null; done
     [[ -c /dev/vboxdrv ]] || {
@@ -32,9 +50,11 @@ if [[ $1 == create ]]; then
         echo 'Name already in use'
         exit 1
     fi
-    mkdir -p "$state"
-    cd "$state"
-    python3 "$root/vm/seed.py" .
+    mkdir -p "$root/.vm"
+    staging=$(mktemp -d "$root/.vm/.$VM_NAME.XXXXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    python3 "$root/vm/seed.py" "$staging"
+    cd "$staging"
     genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data
     base=https://cloud-images.ubuntu.com/releases/resolute/release
     image=ubuntu-26.04-server-cloudimg-amd64.img
@@ -45,6 +65,9 @@ if [[ $1 == create ]]; then
     fetch "$image"
     awk -v file="$image" '$2=="*"file || $2==file {print $1"  "file}' SHA256SUMS | sha256sum --check -
     qemu-img convert -f qcow2 -O vdi "$image" disk.vdi
+    mv -T -- "$staging" "$state"
+    trap - EXIT
+    cd "$state"
     vbox modifymedium disk "$state/disk.vdi" --resize "$((VM_DISK_GB * 1024))"
     id=$(cat /proc/sys/kernel/random/uuid)
     vbox createvm --name "$VM_NAME" --uuid "$id" --basefolder "$state/machines" --ostype Ubuntu_64 --register

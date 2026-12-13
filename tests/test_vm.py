@@ -12,6 +12,33 @@ from vm import seed
 
 
 class GuestTests(unittest.TestCase):
+    def test_incomplete_vm_state(self):
+        if not os.geteuid():
+            self.skipTest("VirtualBox management requires a non-root account")
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            script = pathlib.Path("vm/virtualbox/manage.sh")
+            (root / script.parent).mkdir(parents=True)
+            shutil.copy(script, root / script)
+            shutil.copy("vm/config.example.env", root / "vm")
+            state = root / ".vm/codex-sandbox"
+            state.mkdir(parents=True)
+
+            def manage(action):
+                return subprocess.run(
+                    ["bash", script, action], cwd=root, capture_output=True, text=True
+                )
+
+            self.assertEqual(manage("destroy").returncode, 0)
+            self.assertFalse(state.exists())
+            self.assertEqual(manage("destroy").returncode, 0)
+            state.mkdir()
+            disk = state / "disk.vdi"
+            disk.write_bytes(b"keep")
+            self.assertNotEqual(manage("destroy").returncode, 0)
+            self.assertNotEqual(manage("create").returncode, 0)
+            self.assertEqual(disk.read_bytes(), b"keep")
+
     def test_seed_contains_only_source(self):
         rendered = seed.render("!")
         encoded = rendered.split("content: '", 1)[1].split("'", 1)[0]

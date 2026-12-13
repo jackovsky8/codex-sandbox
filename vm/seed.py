@@ -57,9 +57,12 @@ if __name__ == "__main__":
             sys.exit("Use an existing private directory (mode 0700)")
         if not sys.stdin.isatty():
             sys.exit("Run in an interactive terminal")
-        password = getpass.getpass("New vmadmin console password (16+ characters): ")
-        if len(password) < 16 or password != getpass.getpass("Confirm password: "):
-            sys.exit("Password too short or mismatch")
+        try:
+            password = getpass.getpass("New vmadmin console password (16+ characters): ")
+            if len(password) < 16 or password != getpass.getpass("Confirm password: "):
+                sys.exit("Password too short or mismatch")
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\nVM creation cancelled. Retry with make vm-create.")
         hashed = subprocess.check_output(
             ["openssl", "passwd", "-6", "-stdin"], input=password + "\n", text=True
         ).strip()
