@@ -1,0 +1,3 @@
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <proxies><proxy><id>sandbox</id><active>true</active><protocol>http</protocol><host>proxy</host><port>3128</port><nonProxyHosts>localhost|127.*|broker|postgres|redis|keycloak|wiremock</nonProxyHosts></proxy></proxies>
+</settings>

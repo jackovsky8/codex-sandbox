@@ -1,0 +1,5 @@
+# Native sandbox may not work inside default Docker seccomp. See README.
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+[sandbox_workspace_write]
+network_access = true

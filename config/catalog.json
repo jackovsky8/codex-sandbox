@@ -1,0 +1,6 @@
+{
+  "postgres": "docker.io/library/postgres:16-bookworm",
+  "redis": "docker.io/library/redis:7-bookworm",
+  "keycloak": "quay.io/keycloak/keycloak:26.4",
+  "wiremock": "docker.io/wiremock/wiremock:3.13.1"
+}

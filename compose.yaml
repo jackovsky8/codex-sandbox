@@ -1,0 +1,70 @@
+name: codex-sandbox
+services:
+  codex:
+    build:
+      context: sandbox
+      args:
+        CODEX_VERSION: ${CODEX_VERSION:-0.174.0}
+    user: '1000:1000'
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:mode=1777,size=1g]
+    volumes:
+      - workspace:/workspace
+      - home:/home/codex
+    environment:
+      HTTP_PROXY: http://proxy:3128
+      HTTPS_PROXY: http://proxy:3128
+      http_proxy: http://proxy:3128
+      https_proxy: http://proxy:3128
+      NO_PROXY: localhost,127.0.0.1,broker,postgres,redis,keycloak,wiremock
+      no_proxy: localhost,127.0.0.1,broker,postgres,redis,keycloak,wiremock
+      JAVA_TOOL_OPTIONS: '-Dhttps.proxyHost=proxy -Dhttps.proxyPort=3128 -Dhttp.proxyHost=proxy -Dhttp.proxyPort=3128 -Dhttp.nonProxyHosts=localhost|127.*|broker|postgres|redis|keycloak|wiremock'
+    networks: [control, services]
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 512
+    command: [sleep, infinity]
+    depends_on: [broker, proxy]
+  broker:
+    build: broker
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${DOCKER_SOCKET:?run make setup first}:/var/run/docker.sock
+      - ./config/approved.json:/config/approved.json:ro
+    environment:
+      NETWORK: codex-sandbox-services
+    networks: [control]
+    mem_limit: 256m
+    pids_limit: 64
+    cpus: 0.5
+  proxy:
+    build: proxy
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./config/domains.txt:/config/domains.txt:ro
+    networks: [control, uplink]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+networks:
+  control:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  services:
+    name: codex-sandbox-services
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  uplink: {}
+volumes:
+  workspace: {}
+  home: {}
