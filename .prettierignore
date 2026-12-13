@@ -1,0 +1,7 @@
+.vm/
+.docker-local/
+.env*
+config/approved.json
+config/candidates.json
+config/*.local.*
+node_modules/

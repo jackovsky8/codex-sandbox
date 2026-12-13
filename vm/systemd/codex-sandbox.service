@@ -1,0 +1,19 @@
+[Unit]
+Description=Restore provisioned Codex sandbox
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/opt/codex-sandbox/.vm-enabled
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/codex-sandbox
+ExecStart=/usr/bin/make restore
+Restart=on-failure
+RestartSec=20
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

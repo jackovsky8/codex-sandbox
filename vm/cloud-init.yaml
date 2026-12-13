@@ -1,0 +1,24 @@
+#cloud-config
+users:
+  - name: vmadmin
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: false
+    passwd: '@PASSWORD_HASH@'
+disable_root: true
+ssh_pwauth: false
+growpart:
+  mode: auto
+  devices: ['/']
+resize_rootfs: true
+write_files:
+  - path: /root/sandbox.tar.gz
+    permissions: '0600'
+    encoding: b64
+    content: '@PAYLOAD@'
+runcmd:
+  - [
+      bash,
+      -ec,
+      'mkdir -p /root/provision && tar xzf /root/sandbox.tar.gz -C /root/provision && bash /root/provision/vm/bootstrap.sh',
+    ]

@@ -1,0 +1,9 @@
+{
+  "name": "sandbox-format",
+  "private": true,
+  "dependencies": {
+    "@prettier/plugin-xml": "3.4.2",
+    "@taplo/cli": "0.7.0",
+    "prettier": "3.6.2"
+  }
+}

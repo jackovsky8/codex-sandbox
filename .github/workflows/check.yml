@@ -1,0 +1,21 @@
+name: Sandbox checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y cloud-init nftables
+      - name: Validate guest firewall in a separate network namespace
+        run: |
+          sed -n '/^table inet codex_vm$/,/^RULES$/p' vm/modules/firewall.sh |
+            sed -e '$d' -e 's/$(id -u systemd-resolve)/123/g' -e 's/\$ssh_rule/ip saddr 192.0.2.1\/32 tcp dport 22 accept/' |
+            sudo unshare --net nft -c -f -
+      - run: make check FORMAT_DOCKER_HOST=unix:///var/run/docker.sock
+      - run: docker compose -f compose.yaml build
+        env:
+          DOCKER_SOCKET: /run/user/1000/docker.sock
