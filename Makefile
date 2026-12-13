@@ -12,7 +12,7 @@ unexport DOCKER_CONTEXT
 export SERVICE_HOSTS := $(shell python3 -c 'import json,re; d=json.load(open("config/approved.json")); print(",".join(k for k in d.get("services",d) if re.fullmatch("[a-z][a-z0-9-]*", k)))' 2>/dev/null)
 export JAVA_SERVICE_HOSTS = $(subst $(comma),|,$(SERVICE_HOSTS))
 comma := ,
-FORMAT_DOCKER_HOST ?= $(DOCKER_HOST)
+
 
 .PHONY: remote remote-status remote-stop remote-pair remote-start remote-help
 .PHONY: help \
@@ -21,13 +21,12 @@ FORMAT_DOCKER_HOST ?= $(DOCKER_HOST)
         login logout codex \
         stack-remote-help stack-remote-start stack-remote-stop stack-remote-status stack-remote-pair \
         vm-create vm-start vm-stop vm-status vm-console vm-destroy vm-ssh vm-paste cloud-init vm-bootstrap vm-doctor vm-security-test vm-check \
-        format format-check format-build lint \
-        doctor unit-test secret-scan security-test check
+        doctor security-test
 
 # -- Help
 
 help: ## List available commands
-	@awk '/^# -- / {print "\n" substr($$0, 6)} /^[a-z][^:]*:.*## / {split($$0, t, ":"); sub(/^.*## /, ""); printf "  %-26s %s\n", t[1], $$0}' Makefile
+	@awk '/^# -- / {print "\n" substr($$0, 6)} /^[a-z][^:]*:.*## / {split($$0, t, ":"); sub(/^.*## /, ""); printf "  %-26s %s\n", t[1], $$0}' $(MAKEFILE_LIST)
 
 # -- Installation
 
@@ -137,6 +136,11 @@ proxy-auth-github proxy-auth-add proxy-auth-list proxy-auth-remove: ## Manage ex
 
 # -- Administrator decisions
 
+.PHONY: proxy-requests proxy-approve proxy-reject proxy-allowed proxy-revoke proxy-audit vm-rotate-password
+proxy-requests proxy-approve proxy-reject proxy-allowed proxy-revoke proxy-audit vm-rotate-password: ## Manage VM internet access or rotate recovery password
+	@bash vm/virtualbox/manage.sh $@
+
+
 .PHONY: approvals approval-show approve reject policies revoke audit service-test compose-test testcontainers-test
 approvals approval-show approve reject policies revoke audit: ## Review VM requests and policies
 	@bash vm/virtualbox/manage.sh $@
@@ -166,20 +170,6 @@ vm-check: ## Validate provisioning scripts and tests
 	@for file in vm/*.sh vm/modules/*.sh vm/virtualbox/*.sh; do bash -n "$$file" || exit 1; done
 	python3 -m unittest discover -s tests -p 'test_vm.py' -v
 
-# -- Formatting
-
-format: ## Format eligible repository files
-	DOCKER_HOST="$(FORMAT_DOCKER_HOST)" python3 scripts/format.py write
-
-format-check: ## Report formatting drift without writes
-	DOCKER_HOST="$(FORMAT_DOCKER_HOST)" python3 scripts/format.py check
-
-format-build: ## Build the pinned formatter image
-	DOCKER_HOST="$(FORMAT_DOCKER_HOST)" python3 scripts/format.py build
-
-lint: ## Run static checks without fixes
-	DOCKER_HOST="$(FORMAT_DOCKER_HOST)" python3 scripts/format.py lint
-
 # -- Testing and validation
 
 doctor: setup ## Check running sandbox prerequisites
@@ -188,12 +178,6 @@ doctor: setup ## Check running sandbox prerequisites
 	docker compose exec -T codex codex --version
 	docker compose exec -T codex servicectl list >/dev/null
 	@echo "Service catalog reachable (no services started by this check)."
-
-unit-test: ## Run the Python tests
-	python3 -m unittest discover -s tests -p 'test_*.py' -v
-
-secret-scan: ## Scan publishable files for secrets
-	python3 scripts/scan.py
 
 service-test: ## Start and check each catalog dependency explicitly
 	bash tests/services.sh
@@ -204,8 +188,6 @@ compose-test testcontainers-test: ## Exercise project clients in the running san
 security-test: ## Exercise the running sandbox boundaries
 	bash tests/security.sh
 
-check: format-check lint unit-test secret-scan ## Run formatting, lint, tests and config validation
-	@for file in vm/*.sh vm/modules/*.sh vm/virtualbox/*.sh; do bash -n "$$file" || exit 1; done
-	@for file in scripts/*.sh tests/*.sh; do bash -n "$$file" || exit 1; done
-	docker compose -f compose.yaml config -q
-	docker compose -f compose.yaml -f compose.remote.yaml config -q
+ifneq ($(wildcard .git),)
+include scripts/repository.mk
+endif

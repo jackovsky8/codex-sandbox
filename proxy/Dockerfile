@@ -7,8 +7,8 @@ ENTRYPOINT ["python3", "-B", "/app/admin.py"]
 CMD ["init"]
 
 FROM python:3.12-slim AS proxy
-RUN pip install --no-cache-dir h11==0.16.0
-RUN install -d -o 10001 -g 10001 -m 700 /rules
-COPY server.py rules.py https.py /app/
+RUN pip install --no-cache-dir h11==0.16.0 tldextract==5.3.0
+RUN install -d -o 10001 -g 10001 -m 700 /rules /network
+COPY server.py rules.py https.py network.py /app/
 ENV PYTHONDONTWRITEBYTECODE=1
 CMD ["python", "/app/server.py"]

@@ -12,7 +12,7 @@ Run `make remote` on the host. A fresh automated VM uses its own Ed25519 key, ev
 
 The private key and generated console password are stored in `.vm/<VM_NAME>/launcher-key` and `.vm/<VM_NAME>/recovery-password`. Use the latter as `vmadmin` for console recovery or administrative sudo. Keep them private. Automatic creation accepts only the built-in policy whose complete SHA256 matches the reviewed baseline. Review any change at the approval prompt.
 
-For existing SSH guests, open the console with Show in VirtualBox Manager to verify the first fingerprint. The launcher asks for sudo once to install a root-owned helper and a sudoers rule. The rule permits four fixed Remote actions as the unprivileged sandbox user. The launcher uses an explicit SSH command so it bypasses interactive login profiles. It never automatically deletes an existing deployment. If SSH was disabled, use the manual console workflow below.
+For existing SSH guests, open the console with Show in VirtualBox Manager to verify the first fingerprint. The launcher installs a root-owned helper and constrained sudoers rules for Remote, the sandbox shell, credentials and review commands. It reads the owner-only recovery password over pinned SSH via standard input when needed. Manual installations without a recovery file prompt privately. The launcher uses an explicit SSH command so it bypasses interactive login profiles. It never automatically deletes an existing deployment. If SSH was disabled, use the manual console workflow below.
 
 If startup fails, inspect `make vm-status`, then use `make vm-ssh` or the console. Exit the container shell to reach vmadmin. Check `sudo tail -n 80 /var/log/cloud-init-output.log` and `sudo sandbox status`. After correcting the problem, retry `make remote`. An interrupted or expired pairing can be repeated with `make remote-pair`.
 
@@ -20,7 +20,7 @@ If a previous first boot failed with `Service not ready: keycloak`, run `make re
 
 ### Upgrading an existing Remote guest
 
-The first `make remote` with the project broker requests sudo to install the updated helper and rebuild the deployment. Finish active tasks before upgrading. The update preserves workspace, home, guest image locks and existing catalog approvals. It does not replace the original installer under /root/provision. Use a current trusted checkout for subsequent upgrades. Approval commands authenticate separately with sudo. See [project approvals](../README.md#run-project-dependencies-on-demand).
+The first `make remote` with the project broker uses sudo to install the updated helper and rebuild the deployment. Finish active tasks before upgrading. The update preserves workspace, home, guest image locks and existing catalog approvals. It does not replace the original installer under /root/provision. Use a current trusted checkout for subsequent upgrades. Use `make approvals` and `make proxy-requests` for interactive review. See [project approvals](../README.md#run-project-dependencies-on-demand).
 
 ### Manual creation
 

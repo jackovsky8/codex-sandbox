@@ -109,7 +109,9 @@ def apply():
         ["docker", "compose", "ps", "-q", "broker"], text=True
     ).strip()
     if running and APPROVED.exists() and "services" not in json.loads(APPROVED.read_bytes()):
-        sys.exit("Legacy broker running. Stop and rebuild the stack before applying changes.")
+        sys.exit(
+            "This command targets a legacy local broker. For VM project requests use make approvals on the host. For a local deployment stop and rebuild its stack."
+        )
     old = APPROVED.read_bytes() if APPROVED.exists() else None
     save(APPROVED, data)
     if running:

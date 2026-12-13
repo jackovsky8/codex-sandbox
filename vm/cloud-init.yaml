@@ -25,7 +25,7 @@ write_files:
       case $- in
           *i*)
               if [ "$(id -un)" = vmadmin ] && [ ! -e "$HOME/.skip-sandbox" ]; then
-                  echo 'Waiting for cloud-init. Enter your sudo password when prompted. Type exit inside the sandbox to return to vmadmin.'
+                  echo 'Waiting for cloud-init. Type exit inside the sandbox to return to vmadmin.'
                   if cloud-init status --wait --long; then
                       sudo sandbox shell || echo 'Sandbox unavailable. Check sudo sandbox status.'
                   else

@@ -15,15 +15,8 @@ if pathlib.Path(".git").exists():
     files = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     )
-elif pathlib.Path("/etc/codex-sandbox/managed").is_file():
-    from importlib.util import module_from_spec, spec_from_file_location
-
-    spec = spec_from_file_location("seed", "vm/seed.py")
-    seed = module_from_spec(spec)
-    spec.loader.exec_module(seed)
-    files = b"\0".join(name.encode() for name in seed.FILES)
 else:
-    sys.exit("Run from a Git checkout or provisioned guest")
+    sys.exit("Run from the repository Git checkout")
 failed = False
 for raw in files.split(b"\0"):
     if not raw:

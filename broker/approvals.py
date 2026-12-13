@@ -154,65 +154,151 @@ def decide(db, key, status, pins):
     if status == "revoked":
         db.execute("DELETE FROM projects WHERE id=?", (key,))
         db.execute("DELETE FROM artifacts WHERE id=?", (key,))
-    if status in ("rejected", "revoked"):
-        db.execute("DELETE FROM requests WHERE id=?", (key,))
+
+
+def groups(db):
+    result = {}
+    for key, raw, state, pins in db.execute(
+        "SELECT id,body,status,pins FROM requests ORDER BY stamp,id"
+    ):
+        body = json.loads(raw)
+        require(key == digest(body), "Request changed")
+        group = key
+        variant = None
+        if state == "pending" and body["scope"].startswith("probe-"):
+            spec = next(iter(body["services"].values()))
+            variant = spec["command"][2:]
+            spec["command"] = spec["command"][:2]
+            group = digest(body)
+        item = result.setdefault(
+            group,
+            dict(id=key, status=state, body=body, pins=json.loads(pins), members=[], variants=[]),
+        )
+        item["members"].append(key)
+        if variant is not None:
+            item["variants"].append(variant)
+    return list(result.values())
+
+
+def present(db, item):
+    body = item["body"]
+    status = item["status"]
+    clean = json.loads(summary(body))
+    refs = ", ".join(body.get("images", []))
+    title = body["scope"] + " " + refs
+    if item["variants"]:
+        clean = {"arguments": json.loads(summary(item["variants"])), **clean}
+        title += f" ({len(item['variants'])} variants)"
+    details = {"digests": item["pins"], **clean}
+    artifacts = dict(db.execute("SELECT service,image FROM artifacts WHERE id=?", (item["id"],)))
+    if artifacts:
+        details["artifacts"] = artifacts
+    if status == "pending":
+        old = db.execute(
+            "SELECT body,pins FROM requests WHERE scope=? AND status='approved' ORDER BY stamp DESC LIMIT 1",
+            (body["scope"],),
+        ).fetchone()
+        if old:
+            prior = {"digests": json.loads(old[1]), **json.loads(summary(json.loads(old[0])))}
+            details["changes"] = list(
+                difflib.unified_diff(
+                    json.dumps(prior, indent=2).splitlines(),
+                    json.dumps(details, indent=2).splitlines(),
+                    "approved",
+                    "requested",
+                    lineterm="",
+                )
+            )
+    return dict(
+        id=item["id"],
+        title=title,
+        status=status if status in ("approved", "pending") else "denied",
+        version=digest([item["members"], status, item["pins"]]),
+        details=details,
+    )
+
+
+def review(client, req):
+    action = req["action"]
+    with journal() as db:
+        items = groups(db)
+        if action == "list":
+            return [present(db, x) for x in items]
+        key = lookup(db, req["id"])[0]
+        item = next(x for x in items if key in x["members"])
+        current = present(db, item)
+        if "version" in req:
+            require(req["version"] == current["version"], "Selection changed. Refresh and retry.")
+        if action == "inspect":
+            return current
+        if action == "review":
+            if item["status"] != "pending" or item["pins"]:
+                return current
+        else:
+            require(req.get("version") == current["version"], "Review first")
+            state = {
+                "approve": "approved",
+                "reject": "rejected",
+                "revoke": "revoked",
+                "restore": "pending",
+            }[action]
+            if action == "approve":
+                require(
+                    set(item["pins"]) == set(item["body"]["images"]), "Review image digests first"
+                )
+            for member in item["members"]:
+                if action == "restore":
+                    require(current["status"] == "denied")
+                    db.execute(
+                        "UPDATE requests SET status='pending',pins='{}' WHERE id=?", (member,)
+                    )
+                    record(db, "restored", member)
+                else:
+                    decide(db, member, state, item["pins"])
+    if action == "review":
+        pins = {ref: pin(client.api, ref) for ref in item["body"]["images"]}
+        with journal() as db:
+            fresh = next((x for x in groups(db) if key in x["members"]), None)
+            require(
+                fresh and present(db, fresh)["version"] == current["version"],
+                "Selection changed. Review again.",
+            )
+            fresh["pins"] = pins
+            for member in fresh["members"]:
+                db.execute("UPDATE requests SET pins=? WHERE id=?", (canonical(pins), member))
+            return present(db, fresh)
+    if state == "revoked":
+        for member in item["members"]:
+            for container in client.containers.list(
+                all=True, filters={"label": "local.sandbox.request=" + member}
+            ):
+                container.remove(force=True, v=True)
+    return {"result": state}
 
 
 def admin(client, action, key):
-    with journal() as db:
-        if action == "audit":
+    if action == "review-json":
+        print(json.dumps(review(client, json.load(sys.stdin))))
+        return
+    if action == "audit":
+        with journal() as db:
             for row in db.execute("SELECT * FROM events ORDER BY rowid DESC LIMIT 200"):
                 print(*row)
-            return
-        if action in ("approvals", "policies"):
-            for ident, scope in db.execute(
-                "SELECT id,scope FROM requests WHERE status=? ORDER BY stamp",
-                ("approved" if action == "policies" else "pending",),
-            ):
-                print(ident, scope)
-            return
-        key, body, status, pins = lookup(db, key)
-        artifacts = dict(db.execute("SELECT service,image FROM artifacts WHERE id=?", (key,)))
-        old = db.execute(
-            "SELECT body FROM requests WHERE scope=? AND status='approved' AND id!=? ORDER BY stamp DESC LIMIT 1",
-            (body["scope"], key),
-        ).fetchone()
-    print(key, status)
-    text = summary(body)
-    print(text)
-    if artifacts:
-        print("Built images", json.dumps(artifacts, indent=2))
-    if old:
-        print(
-            "\n".join(
-                difflib.unified_diff(
-                    summary(json.loads(old[0])).splitlines(),
-                    text.splitlines(),
-                    "previous",
-                    "requested",
-                )
-            )
-        )
-    if action in ("approve", "approval-show"):
-        if not pins:
-            pins = {ref: pin(client.api, ref) for ref in body["images"]}
-        print(json.dumps(pins, indent=2))
+        return
+    if action in ("approvals", "policies"):
+        for row in review(client, {"action": "list"}):
+            if row["status"] == ("approved" if action == "policies" else "pending"):
+                print(row["id"], row["title"])
+        return
+    mode = "inspect" if action in ("reject", "revoke") else "review"
+    row = review(client, {"action": mode, "id": key})
+    print(row["id"], row["status"])
+    print(json.dumps(row["details"], indent=2))
     if action == "approval-show":
         return
-    state = {"reject": "rejected", "approve": "approved", "revoke": "revoked"}[action]
-    require(
-        input(f"Type {action.upper()} {key[:12]} to confirm: ") == action.upper() + " " + key[:12],
-        "Cancelled",
-    )
-    with journal() as db:
-        decide(db, key, state, pins)
-        if state == "revoked":
-            db.commit()
-            for item in client.containers.list(
-                all=True, filters={"label": "local.sandbox.request=" + key}
-            ):
-                item.remove(force=True, v=True)
-    print(state, key)
+    confirmation = action.upper() + " " + row["id"][:12]
+    require(input(f"Type {confirmation} to confirm: ") == confirmation, "Cancelled")
+    print(review(client, dict(action=action, id=row["id"], version=row["version"]))["result"])
 
 
 if __name__ == "__main__":

@@ -98,6 +98,17 @@ class IntegrationTests(unittest.TestCase):
             path.mkdir()
             self.use(patch.object(module, attr, path))
         admin.initialize()
+        # Isolate access authorization from the credential lifecycle.
+        self.use(
+            patch.object(
+                server.network,
+                "access",
+                side_effect=lambda h: ("example.com", "test")
+                if h == self.host and rules.load(h)
+                else None,
+            )
+        )
+        self.use(patch.object(server.network, "active", return_value={("example.com", "test")}))
         self.enroll("initial")
         self.client = ssl.create_default_context(cafile=str(admin.TRUST / "proxy.crt"))
         origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)

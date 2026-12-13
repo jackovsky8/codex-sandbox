@@ -26,7 +26,7 @@ vbox() { VBoxManage "$@"; }
 }
 automatic=false
 case "$1" in
-remote | remote-status | remote-stop | remote-pair | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+remote | remote-status | remote-stop | remote-pair | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
     command -v ssh >/dev/null
     command -v ssh-keygen >/dev/null
     if [[ $1 == remote && ! -e $state ]]; then
@@ -136,7 +136,7 @@ id=$(cat "$state/machine-id")
 info=$(vbox showvminfo "$id" --machinereadable)
 grep -Fxq "name=\"$VM_NAME\"" <<<"$info"
 case "$1" in
-ssh | remote | remote-status | remote-stop | remote-pair | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+ssh | remote | remote-status | remote-stop | remote-pair | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
     [[ -f $state/ssh-port && -n $VM_SSH_PUBLIC_KEY ]] || {
         echo 'SSH requires a VM created with VM_SSH_PUBLIC_KEY configured in vm/config.env.' >&2
         exit 1
@@ -146,8 +146,19 @@ ssh | remote | remote-status | remote-stop | remote-pair | approvals | approval-
         echo 'Configured SSH port does not match the VM loopback rule.' >&2
         exit 1
     }
+    admin_ssh=(-F /dev/null -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$state/known_hosts"
+        -o ForwardAgent=no -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o HostKeyAlgorithms=ssh-ed25519
+        -o PreferredAuthentications=publickey -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1)
     case "$1" in
-    approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+    vm-rotate-password)
+        exec python3 scripts/vm_auth.py "$state" rotate ssh -T "${admin_ssh[@]}"
+        ;;
+    approvals | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit)
+        operation=network-review
+        if [[ $1 == approvals ]]; then operation=docker-review; fi
+        exec python3 scripts/review.py "$1" ssh -T "${admin_ssh[@]}" "sudo -n /usr/local/bin/sandbox $operation"
+        ;;
+    approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
         arg=''
         case "$1" in
         approval-show | approve | reject) arg=${REQUEST:-} ;;
@@ -161,7 +172,7 @@ ssh | remote | remote-status | remote-stop | remote-pair | approvals | approval-
         fi
         exec ssh -tt -F /dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$state/known_hosts" \
             -o ForwardAgent=no -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o HostKeyAlgorithms=ssh-ed25519 \
-            -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1 "sudo -k /usr/local/bin/sandbox $1 $arg"
+            -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1 "sudo -n /usr/local/bin/sandbox $1 $arg"
         ;;
     esac
     if [[ $1 != ssh ]]; then

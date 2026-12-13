@@ -40,31 +40,36 @@ until ssh-keyscan -T 3 -t ed25519 -p "$port" 127.0.0.1 2>/dev/null | grep -q ssh
     }
     sleep 3
 done
-# Only a fixed command is executed. No login profile or interactive guest shell.
-install=''
+connection=(-F /dev/null -o ConnectTimeout=10 -o IdentitiesOnly=yes
+    -o PreferredAuthentications=publickey -o ForwardAgent=no -o ClearAllForwardings=yes
+    -o UserKnownHostsFile="$state/known_hosts" -o HostKeyAlgorithms=ssh-ed25519
+    -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1)
+echo 'Waiting for provisioning...'
+check=''
 if [[ $action == remote ]]; then
-    payload=$(python3 "$root/vm/seed.py" --ssh-archive | base64 -w0)
-    if ((${#payload} > 125000)); then
-        echo 'Installer exceeds the SSH command size limit. Use the manual upgrade in vm/README.md.' >&2
-        exit 1
-    fi
-    install="if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v3 || ! test -f /etc/codex-sandbox/probes-v1 || test -f /etc/codex-sandbox/first-boot-pending; then
-        echo 'Enter the vmadmin sudo password to upgrade the sandbox. Remote updates may recreate the Codex container. Sandbox upgrades rebuild containers and retain your workspace.'
-        sudo bash -ec 'umask 077; d=\$(mktemp -d); trap \"rm -rf -- \$d\" EXIT; cd \"\$d\"; umask 022; echo $payload | base64 -d | tar xJf -; bash \"\$d/vm/remote.sh\" install'
-    fi"
+    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v1 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
 fi
-exec ssh -tt -F /dev/null -o ConnectTimeout=10 -o IdentitiesOnly=yes \
-    -o PreferredAuthentications=publickey -o ForwardAgent=no -o ClearAllForwardings=yes \
-    -o StrictHostKeyChecking="$strict" -o UserKnownHostsFile="$state/known_hosts" \
-    -o HostKeyAlgorithms=ssh-ed25519 -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1 "
-    set -e
-    echo 'Waiting for provisioning...'
+status=0
+ssh -T -o StrictHostKeyChecking="$strict" "${connection[@]}" "
     timeout 3600 cloud-init status --wait --long || {
         if test \$? -eq 124 || ! test -e /etc/codex-sandbox/managed; then
-            echo 'Provisioning failed or timed out. Use make vm-ssh and inspect /var/log/cloud-init-output.log. See vm/README.md for recovery.'
+            echo 'Provisioning failed or timed out. Inspect /var/log/cloud-init-output.log.'
             exit 1
         fi
         echo 'Checking for a recoverable installation.'
     }
-    $install
-    exec sudo -n -H -u sandbox /usr/local/bin/codex-remote $action"
+    $check" </dev/null || status=$?
+if [[ $status == 42 && $action == remote ]]; then
+    echo 'Updating the managed sandbox. The workspace and login are preserved.'
+    payload=$(python3 "$root/vm/seed.py" --ssh-archive | base64 -w0)
+    if (("${#payload}" > 125000)); then
+        echo 'Installer exceeds the SSH command size limit.' >&2
+        exit 1
+    fi
+    python3 scripts/vm_auth.py "$state" install ssh -T -o StrictHostKeyChecking=yes "${connection[@]}" <<EOF
+bash -ec 'umask 077; d=\$(mktemp -d); trap "rm -rf -- \$d" EXIT; cd "\$d"; umask 022; echo $payload | base64 -d | tar xJf -; bash "\$d/vm/remote.sh" install'
+EOF
+elif ((status)); then
+    exit "$status"
+fi
+exec ssh -tt -o StrictHostKeyChecking=yes "${connection[@]}" "exec sudo -n -H -u sandbox /usr/local/bin/codex-remote $action"

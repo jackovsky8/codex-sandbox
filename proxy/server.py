@@ -2,9 +2,9 @@ import ipaddress, re, select, socket, socketserver, threading
 from http.server import BaseHTTPRequestHandler
 
 if __package__:
-    from . import https, rules
+    from . import https, rules, network
 else:
-    import https, rules
+    import https, rules, network
 
 DOMAINS = []
 
@@ -15,6 +15,26 @@ def resolve(host):
 
 
 LIMIT = threading.BoundedSemaphore(32)
+
+
+TUNNELS = {}
+GUARD = threading.Lock()
+
+
+def disconnect_revoked():
+    with GUARD:
+        if not TUNNELS:
+            return
+        try:
+            live = network.active()
+        except Exception:
+            live = set()
+        for conn, token in TUNNELS.items():
+            if token not in live:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
 
 def allowed(host):
@@ -49,12 +69,25 @@ class Handler(BaseHTTPRequestHandler):
             authenticate = rules.load(host) is not None
         except (ValueError, TypeError, KeyError, OSError):
             return self.send_error(403)
-        if not authenticate and not allowed(host):
+        try:
+            token = None if allowed(host) else network.access(host)
+            if not token and not allowed(host):
+                return self.send_error(403)
+        except ValueError:
             return self.send_error(403)
+        except Exception:
+            return self.send_error(503)
         if not LIMIT.acquire(False):
             return self.send_error(503)
         peer = None
+        watched = None
         try:
+            if token:
+                with GUARD:
+                    watched = self.connection.dup()
+                    TUNNELS[watched] = token
+                if token not in network.active():
+                    return self.send_error(403)
             addresses = resolve(host)
             if not addresses:
                 return self.send_error(403)
@@ -94,6 +127,10 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if peer:
                 peer.close()
+            if watched:
+                with GUARD:
+                    TUNNELS.pop(watched, None)
+                watched.close()
             LIMIT.release()
 
     def do_GET(self):
@@ -103,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def service_actions(self):
+        disconnect_revoked()
 
 
 if __name__ == "__main__":

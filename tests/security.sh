@@ -60,7 +60,9 @@ status = connection.getresponse().status
 if status != 403:
     raise SystemExit(f"Expected proxy denial, got HTTP {status}")
 PY
-run curl -fsS --max-time 30 https://repo.maven.apache.org/maven2/ -o /dev/null
+run python3 -c 'import urllib.request,urllib.error
+try: urllib.request.urlopen("https://chatgpt.com/",timeout=30).close()
+except urllib.error.HTTPError: pass'
 for service in codex broker proxy; do
     docker inspect "$(docker compose ps -q "$service")" | python3 -c '
 import json,sys

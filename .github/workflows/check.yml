@@ -10,7 +10,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y cloud-init nftables python3-yaml default-jdk-headless
-      - run: python3 -m pip install --target .docker-local/auth-libs h11==0.16.0 cryptography
+      - run: python3 -m pip install --target .docker-local/auth-libs h11==0.16.0 tldextract==5.3.0 cryptography
       - name: Validate guest firewall in a separate network namespace
         run: |
           sed -n '/^table inet codex_vm$/,/^RULES$/p' vm/modules/firewall.sh |

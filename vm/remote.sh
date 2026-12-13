@@ -9,7 +9,7 @@ marker=/etc/codex-sandbox
 }
 pending=$marker/first-boot-pending
 if [[ $1 == install && $EUID == 0 ]]; then
-    if [[ ! -e $marker/probes-v1 || -f $pending ]]; then
+    if [[ ! -e $marker/review-v1 || -f $pending ]]; then
         update=$(dirname "$(dirname "$(realpath "$0")")")
         cd "$update"
         dest=/opt/codex-sandbox
@@ -31,6 +31,11 @@ if [[ $1 == install && $EUID == 0 ]]; then
         fi
         # The original VM image lock and local service overrides belong to this guest.
         python3 vm/seed.py --archive | as_user tar xzf - -C "$dest" --no-same-owner --exclude=vm/images.json
+        # Only previously shipped QA files, removed as the deployment owner.
+        as_user bash -ec 'cd /opt/codex-sandbox
+            rm -f .editorconfig .gitattributes .prettierrc.json .prettierignore .taplo.toml ruff.toml \
+                scripts/scan.py scripts/format.py tests/test_format.py \
+                tools/formatting/{Dockerfile,.dockerignore,requirements.txt,package.json,package-lock.json,worker.py}'
         source vm/modules/systemd.sh
         if [[ -f $pending ]]; then
             echo 'Retrying first boot with core isolation checks only.'
@@ -40,11 +45,7 @@ if [[ $1 == install && $EUID == 0 ]]; then
             as_user make -C "$dest" start
             as_user make -C "$dest" security-test
         fi
-        touch "$marker/probes-v1"
-    elif [[ ! -e $marker/launcher-v3 ]]; then
-        # Transfer only the launcher files as the unprivileged stack owner.
-        tar -C "$(dirname "$(dirname "$(realpath "$0")")")" -cf - Makefile compose.remote.yaml scripts/pair.sh |
-            runuser -u sandbox -- tar -xf - -C /opt/codex-sandbox --no-same-owner
+        touch "$marker/review-v1"
     fi
     install -o root -g root -m 755 "$0" "$helper"
     rule=$(mktemp)
@@ -52,9 +53,18 @@ if [[ $1 == install && $EUID == 0 ]]; then
     for action in remote remote-status remote-stop remote-pair; do
         echo "vmadmin ALL=(sandbox) NOPASSWD: $helper $action"
     done >"$rule"
+    for action in shell docker-review network-review policies audit proxy-auth-add proxy-auth-list proxy-auth-remove proxy-auth-github; do
+        echo "vmadmin ALL=(root) NOPASSWD: /usr/local/bin/sandbox $action"
+    done >>"$rule"
+    for action in approval-show approve reject revoke; do
+        echo "vmadmin ALL=(root) NOPASSWD: /usr/local/bin/sandbox $action *"
+    done >>"$rule"
     visudo -cf "$rule"
     install -o root -g root -m 440 "$rule" /etc/sudoers.d/codex-remote
-    touch "$marker/remote-launcher" "$marker/launcher-v3"
+    if [[ -f /etc/profile.d/codex-sandbox.sh ]]; then
+        sed -i 's/Enter your sudo password when prompted. //g' /etc/profile.d/codex-sandbox.sh
+    fi
+    touch "$marker/remote-launcher" "$marker/launcher-v4"
     exit 0
 fi
 [[ ! -e $pending && $(id -un) == sandbox && $# == 1 ]]

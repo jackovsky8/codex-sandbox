@@ -90,6 +90,8 @@ def active(db, key):
 def request(body):
     with store.journal() as db:
         k, status, pins = store.submit(db, body)
+    if status in ("rejected", "revoked"):
+        raise ValueError(f"Denied request {k[:12]}. Review denied requests in make approvals.")
     if status != "approved":
         details = [f"Approval required: {k[:12]} (make approval-show REQUEST={k[:12]})"]
         for service, spec in body.get("services", {}).items():

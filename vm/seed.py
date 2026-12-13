@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tarfile
@@ -18,17 +19,14 @@ FILES = """Makefile compose.yaml compose.remote.yaml .env.example README.md SECU
 config/services.yaml config/services.example.yaml broker/policy.py scripts/catalog.py scripts/images.py tests/test_catalog.py config/domains.txt sandbox/AGENTS.md sandbox/config.toml
 sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/sandbox-toolchains/SKILL.md
 sandbox/servicectl sandbox/settings.xml scripts/setup.sh scripts/pair.sh scripts/resolve.py
-scripts/scan.py tests/security.sh vm/bootstrap.sh vm/cloud-init.yaml vm/seed.py vm/first_boot.py vm/images.json
+tests/security.sh vm/bootstrap.sh vm/cloud-init.yaml vm/seed.py vm/first_boot.py vm/images.json
 vm/README.md vm/config.example.env vm/systemd/codex-sandbox.service
 broker/server.py broker/approvals.py broker/engine.py broker/gateway.py sandbox/project.py
 tests/services.sh tests/test_gateway.py tests/integration.sh tests/java/pom.xml tests/java/Smoke.java
-proxy/server.py proxy/rules.py proxy/https.py proxy/admin.py tests/test_auth.py tests/test_broker.py tests/test_proxy.py tests/test_vm.py
+proxy/network.py proxy/server.py proxy/rules.py proxy/https.py proxy/admin.py tests/test_auth.py tests/test_broker.py tests/test_proxy.py tests/test_vm.py
 vm/modules/prerequisites.sh vm/modules/users.sh vm/modules/hardening.sh vm/modules/firewall.sh
 vm/remote.sh vm/virtualbox/remote.sh tests/test_remote.py vm/modules/docker.sh vm/modules/systemd.sh vm/modules/verify.sh vm/virtualbox/manage.sh vm/virtualbox/paste.py
-.editorconfig .gitattributes .prettierrc.json .prettierignore .taplo.toml ruff.toml
-scripts/format.py tests/test_format.py tools/formatting/Dockerfile tools/formatting/.dockerignore
-tools/formatting/requirements.txt tools/formatting/package.json tools/formatting/package-lock.json
-tools/formatting/worker.py""".split()
+""".split()
 
 
 for folder in ("broker", "sandbox", "proxy"):
@@ -100,8 +98,18 @@ def is_default_policy(policy):
     )
 
 
+def remote_name():
+    host = re.sub(r"[^a-zA-Z0-9-]+", "-", socket.gethostname().split(".")[0]).strip("-")
+    label = ("sandbox-" + (host or "host"))[:63].rstrip("-")
+    return (
+        (ROOT / "compose.remote.yaml")
+        .read_bytes()
+        .replace(b"  codex:\n", f"  codex:\n    hostname: {label}\n".encode(), 1)
+    )
+
+
 def render(password_hash, layout="us", approval="", policy=None, ssh_key=None):
-    overrides = {}
+    overrides = {"compose.remote.yaml": remote_name()} if ssh_key else {}
     if policy is not None:
         from scripts import catalog
 
@@ -139,7 +147,7 @@ if __name__ == "__main__":
         )
     elif sys.argv[1:] == ["--ssh-archive"]:
         # Leave room for the remote shell command under Linux's argument limit.
-        sys.stdout.buffer.write(bundle(compression="xz"))
+        sys.stdout.buffer.write(bundle({"compose.remote.yaml": remote_name()}, compression="xz"))
     elif sys.argv[1:] == ["--archive"]:
         sys.stdout.buffer.write(bundle())
     else:

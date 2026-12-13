@@ -66,7 +66,7 @@ def kind(path):
         return "text"
     if name.startswith(".env") or path.suffix == ".env":
         return None
-    if name == "Makefile":
+    if name == "Makefile" or path.suffix == ".mk":
         return "make"
     if name == "Dockerfile":
         return "docker"
@@ -89,12 +89,7 @@ def sources():
             return {Path(os.fsdecode(x)) for x in data.split(b"\0") if x}
 
         return paths("--cached", "--others") - paths("--cached", "--ignored")
-    if Path("/etc/codex-sandbox/managed").is_file():
-        sys.path.insert(0, str(Path.cwd()))
-        from vm.seed import FILES
-
-        return set(map(Path, FILES))
-    sys.exit("Run in a Git checkout or provisioned guest")
+    sys.exit("Run from the repository Git checkout")
 
 
 def snapshot():
@@ -120,6 +115,8 @@ def snapshot():
 
 
 def main(mode):
+    if not Path(".git").exists():
+        sys.exit("Run from the repository Git checkout")
     digest = hashlib.sha256()
     for name in INPUTS:
         digest.update(hashlib.sha256((TOOLS / name).read_bytes()).digest())

@@ -137,13 +137,20 @@ def main(args):
     )
     try:
         with urllib.request.urlopen(req, timeout=3600) as response:
-            print(json.load(response)["message"])
+            result = json.load(response)
+            if op == "run":
+                if (
+                    not isinstance(result, dict)
+                    or not all(isinstance(result.get(k), str) for k in ("stdout", "stderr"))
+                    or type(result.get("exit")) != int
+                ):
+                    sys.exit("Invalid broker run response. Upgrade the sandbox with make remote.")
+                sys.stdout.write(result["stdout"])
+                sys.stderr.write(result["stderr"])
+                sys.exit(result["exit"])
+            print(result["message"])
     except urllib.error.HTTPError as error:
         sys.exit(json.load(error)["message"])
-    except KeyError as error:
-        print(f"Unexpected error: {error}")
-        print("Response:", response.read().decode())
-        sys.exit("Invalid broker response")
 
 
 if __name__ == "__main__":

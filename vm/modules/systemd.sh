@@ -10,6 +10,16 @@ if [[ -f /etc/codex-sandbox/first-boot-pending ]]; then
     exit 1
 fi
 case "${1:-status}" in
+    docker-review|network-review)
+        [[ $# == 1 ]] || exit 2
+        uid=$(id -u sandbox)
+        cd /opt/codex-sandbox
+        cmd=(proxy python /app/network.py)
+        if [[ $1 == docker-review ]]; then cmd=(broker python /app/approvals.py review-json); fi
+        exec runuser -u sandbox -- env -i HOME=/home/sandbox PATH=/usr/local/bin:/usr/bin:/bin \
+            DOCKER_HOST="unix:///run/user/$uid/docker.sock" DOCKER_SOCKET="/run/user/$uid/docker.sock" \
+            docker compose -f compose.yaml exec -T "${cmd[@]}"
+        ;;
     proxy-auth-github|proxy-auth-add|proxy-auth-list|proxy-auth-remove)
         [[ $# == 1 ]] || exit 2
         uid=$(id -u sandbox)

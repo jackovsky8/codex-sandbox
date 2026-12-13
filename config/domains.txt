@@ -1,15 +1,4 @@
+# Exact bootstrap endpoints only. Other destinations need operator approval.
+auth.openai.com
 api.openai.com
 chatgpt.com
-*.chatgpt.com
-auth.openai.com
-*.openai.com
-*.oaistatic.com
-*.oaiusercontent.com
-repo.maven.apache.org
-repo1.maven.org
-registry.npmjs.org
-pypi.org
-files.pythonhosted.org
-github.com
-api.github.com
-*.githubusercontent.com

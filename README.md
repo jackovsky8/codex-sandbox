@@ -12,7 +12,7 @@ make remote
 
 The launcher creates a headless Ubuntu VM or starts your existing one. It waits for provisioning and checks the sandbox. First boot can take several minutes. Leave the terminal open until pairing finishes.
 
-1. **Existing SSH-enabled VM only.** On the first connection, compare the SSH fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the VirtualBox console. Enter the guest `vmadmin` password when prompted to install the launcher. Your workspace stays in place.
+1. **Existing SSH-enabled VM only.** On the first connection, compare the SSH fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the VirtualBox console. Manual guests without a recovery file prompt for the vmadmin password during upgrades. Your workspace stays in place.
 2. **Sign in when prompted.** Follow the device login instructions in your terminal. Keep login and pairing codes private.
 3. **Open Remote in ChatGPT** with the same account. Pair using the displayed code, select the sandbox and start prompting in `/workspace`. Try “Create a hello.txt file containing Hello and show me its contents.”
 
@@ -27,6 +27,8 @@ You can close the terminal after setup. Leave the host and VM running. Run `make
 | `make vm-ssh`        | Connect for administration and troubleshooting                             |
 
 Fresh automated VMs use the repository's reviewed default service policy. A custom or changed policy requires explicit approval. The launcher generates a per-VM SSH key and a console recovery password under `.vm/<VM_NAME>/`. Protect this Git-ignored directory. Never share it or commit it.
+
+Remote uses the container hostname `sandbox-<physical-host-short-name>` from the workstation that creates or upgrades the VM. For a managed VM, run `make vm-rotate-password` to replace the recovery password privately. SSH uses its pinned host key and the installed helper permits only specific administration commands without a password. Upgrades can read the owner-only recovery file through SSH standard input.
 
 See [VM administration and recovery](vm/README.md) for SSH, console access, manual setup and older guests. Existing VMs without SSH require manual setup. The launcher never replaces an existing VM.
 
@@ -46,19 +48,26 @@ A new configuration returns an approval ID before the broker creates any contain
 
 ### On the host
 
-Use the VM administrator password. For automatically created VMs it is in the private `.vm/<VM_NAME>/recovery-password` file. Keep this terminal private.
+Run `make approvals` for Docker requests or `make proxy-requests` for internet access. Both menus use the pinned VM SSH connection. No copying IDs or domains is required.
 
-```sh
-make approvals
-make approval-show REQUEST=0123456789ab
-make approve REQUEST=0123456789ab
-```
+| Key                 | Action                                                    |
+| ------------------- | --------------------------------------------------------- |
+| Up / Down           | Select a request                                          |
+| Left / Right        | Pending, approved or denied tab                           |
+| Enter / Esc         | Expand details or return                                  |
+| Page Up / Page Down | Scroll details                                            |
+| A / D               | Approve or deny                                           |
+| R / U               | Revoke approved access or return a denied item to pending |
+| / or F5             | Search or refresh                                         |
+| Q                   | Quit                                                      |
 
-Substitute the actual ID. Check the images, resolved digests, limits, commands, environment names and snapshot hashes. Inspect the corresponding files privately before trusting a hash. Type the displayed confirmation including the ID. A changed Compose request supersedes a pending review for the same project. Approved policies remain valid until revoked.
+Review the exact digests, arguments, permissions and file hashes. Inspect the corresponding files privately. Choose Yes with an arrow and press Enter to confirm. The default is No. Both queues refresh every five seconds and pause while you confirm. Changed selections require a fresh review.
+
+For scripts use `make approvals PLAIN=1` or `make proxy-requests PLAIN=1`. Redirected output also selects plain mode. The ID commands remain available, including `make approval-show REQUEST=id` and `make approve REQUEST=id`. A changed Compose project supersedes its pending configuration. Approved policies remain valid until revoked.
 
 | Host command             | Purpose                                           |
 | ------------------------ | ------------------------------------------------- |
-| `make reject REQUEST=id` | Discard a pending request                         |
+| `make reject REQUEST=id` | Deny a pending request                            |
 | `make policies`          | List approved request IDs                         |
 | `make revoke POLICY=id`  | Withdraw approval and remove matching instances   |
 | `make audit`             | Show the last 200 recorded decisions and requests |
@@ -85,7 +94,7 @@ For a prebuilt Compose service, the sandbox accepts this restricted form.
 docker compose run --rm --no-deps --volume "$PWD:/src:ro" --entrypoint php web -n /src/scripts/probe.php example
 ```
 
-The first attempt queues an approval for the exact image, PHP files, script and arguments. Use `make approvals`, inspect each request with `make approval-show REQUEST=id`, then use `make approve REQUEST=id` for each trusted case and rerun the tests. Different test arguments create separate requests.
+The first attempt queues the exact image, PHP files, script and arguments. Open `make approvals` on the host. Pending variants of the same script and configuration appear together. One confirmation covers only the listed argument combinations. Retry after approval. Changes to the script snapshot or new arguments require review.
 
 Only the service image is used. Service environment variables, dependencies, volumes and networks are omitted. The broker runs a disposable non-root container offline with a read-only source snapshot and a 60-second wait limit. The wrapper sends up to 5 MiB of PHP files under the source directory, excluding hidden paths, vendor, node_modules, target and build. Keep credentials out of these files. Each output stream is limited to the last 64 KiB.
 
@@ -159,6 +168,21 @@ In the Codex shell, use `servicectl list`, `servicectl start cache-test`, `servi
 - For manual installations, use `make images`, `make image-add`, `make image-update NAME=cache-test`, `make image-remove NAME=cache-test` and `make image-approve`. To discard pending edits and resolve every tag from YAML again, run `make resolve-images`. Inspect the full pending snapshot in `config/candidates.json` privately. Approval stores the complete policy in `config/approved.json` and rewrites local additions in `config/services.local.yaml`. Do not edit the generated snapshots.
 - Older guests need the updated installer and rebuilt containers. See [upgrading an existing VM](vm/README.md#upgrading-an-existing-vm).
 
+## Review internet access
+
+Sandbox HTTPS connections are denied by default except for the exact bootstrap hosts in `config/domains.txt`. A blocked connection queues its registrable domain before DNS resolution. Open `make proxy-requests`, allow the domain and retry. This applies to package registries and GitHub too. Provisioning downloads and broker image pulls use separate, administrator-controlled networking.
+
+An approval covers all paths and subdomains on HTTPS port 443. The proxy uses a bundled Public Suffix List including private suffixes. It counts blocked attempts and retains up to 32 observed hostnames per domain. Denied entries stay denied until restored. Authentication headers still require a separate exact-host rule. Revocation interrupts active tunnels on the next policy check.
+
+```sh
+make proxy-requests
+make proxy-approve DOMAIN=github.com
+make proxy-reject DOMAIN=example.com
+make proxy-allowed
+make proxy-revoke DOMAIN=github.com
+make proxy-audit
+```
+
 ## Authenticate to an HTTPS site
 
 Run `make remote` once to upgrade an older VM. Finish active work first because this can rebuild the sandbox. Then run these commands on the host in an interactive terminal.
@@ -167,7 +191,7 @@ Run `make remote` once to upgrade an older VM. Finish active work first because 
 - `make proxy-auth-list` shows hostnames and header names only.
 - `make proxy-auth-remove` prompts for the hostname and removes its rule.
 
-Use the original HTTPS URL in the sandbox. New requests pick up changes without a restart. A rule allows the exact public hostname on port 443 and replaces that header on **every path**. Subdomains need separate rules. Removing a rule leaves any independent access from `config/domains.txt` intact.
+Use the original HTTPS URL in the sandbox. New requests pick up changes without a restart. After network approval, the proxy replaces the configured header for that exact hostname on **every path**. Subdomains need separate rules. Removing a credential leaves network decisions intact.
 
 The proxy verifies the upstream certificate and terminates TLS for configured hosts. The sandbox includes trust settings for curl, Git, Python, Node.js and Java. Clients that bypass the proxy, pin certificates or use their own trust stores may fail. Authenticated requests use HTTP/1.1 and redirects must use a single-slash absolute path. Use narrowly scoped tokens for trusted services only. See [SECURITY.md](SECURITY.md).
 
@@ -286,7 +310,7 @@ Services: PostgreSQL at postgres:5432 (test/test, database test), Redis at redis
 
 - Codex is non-root, has no Docker socket, no host mounts, no capabilities, no privilege escalation, read-only root filesystem, bounded CPU/RAM/PIDs. Workspace and home are writable named volumes. Agent code may read/modify its own authentication state, so use a separate account/short-lived credentials where possible. No confidential files should be placed in the sandbox.
 - The broker alone receives the Docker socket. Its catalog API uses bodyless requests on port 8080. The restricted client API on port 2375 accepts structured requests on the private control network. Anyone in the sandbox can control approved projects. See [security boundaries](SECURITY.md).
-- Isolated Docker bridge gateway mode removes the host bridge address; the agent has no ordinary internet-facing network. Only the proxy has an uplink. The proxy permits HTTPS CONNECT to configured domains on TCP 443, resolves IPv4 and rejects non-global addresses, connects to the checked address, and does not permit raw HTTP. It inspects TLS only for authentication rules. It cannot prevent exfiltration to permitted destinations, or provide a comprehensive DNS/traffic security guarantee. DNS, proxy bypass behavior, and network isolation require testing on the target engine. Add an independent VM firewall and outbound DNS controls for a stronger boundary. Git over SSH is not enabled; use HTTPS. Maven proxy settings and HTTPS package registries are included. Some registries/auth endpoints may need explicit allowlist changes; edit config/domains.txt and restart proxy, never attach the agent to uplink.
+- Isolated Docker bridge gateway mode removes the host bridge address; the agent has no ordinary internet-facing network. Only the proxy has an uplink. The proxy permits HTTPS CONNECT to configured domains on TCP 443, resolves IPv4 and rejects non-global addresses, connects to the checked address, and does not permit raw HTTP. It inspects TLS only for authentication rules. It cannot prevent exfiltration to permitted destinations, or provide a comprehensive DNS/traffic security guarantee. DNS, proxy bypass behavior, and network isolation require testing on the target engine. Add an independent VM firewall and outbound DNS controls for a stronger boundary. Git over SSH is not enabled; use HTTPS. Maven proxy settings and HTTPS package registries are included. Review blocked domains with `make proxy-requests`. Never attach the agent to uplink.
 - Resource controls do not impose a storage quota. Set a VM disk quota; persistent volumes and image-created anonymous volumes can grow. Containers can communicate within their shared service network. Rootless Docker shares the host kernel, so use a dedicated VM for hostile code.
 - Native Codex workspace-write sandbox is configured. Nested sandboxing may fail under Docker seccomp or kernel user-namespace restrictions. Do not make the container privileged, expose the host socket or disable seccomp to fix it.
 
@@ -306,10 +330,11 @@ Run `make help` for the grouped command list. The default target remains `setup`
 | `make format-check` | Report files that need formatting without writing them                   |
 | `make format-build` | Build the pinned Linux amd64 formatter image                             |
 | `make lint`         | Run Ruff diagnostics and Bash syntax checks without fixes                |
+| `make secret-scan`  | Scan publishable repository files                                        |
 | `make check`        | Run formatting, lint, unit tests, secret scanning and Compose validation |
 
 The first run builds a local image using Docker. Later runs reuse it until a tool input changes. The formatter runs offline with a read-only root filesystem. Only selected file contents cross standard input and output. Python 3, Git, Make and Docker are sufficient for formatting a checkout. CI selects the runner daemon with `FORMAT_DOCKER_HOST`. Sandbox lifecycle commands always use rootless Docker.
 
-The selection includes tracked and non-ignored untracked sources. Private deployment paths, local environment overrides, generated approvals, symlinks and binary files are excluded. Review new sources before formatting. Unknown text formats are reported. Provisioned guests use the bundled source list. Run formatting before committing so CI sees the same contents.
+The selection includes tracked and non-ignored untracked sources. Private deployment paths, local environment overrides, generated approvals, symlinks and binary files are excluded. Review new sources before formatting. Unknown text formats are reported. The formatter and secret scan require this Git checkout. They are excluded from guest deployments and never run against sandbox projects. Run formatting before committing so CI sees the same contents.
 
 Ruff formats Python including `sandbox/servicectl`. shfmt handles Bash, dockerfmt handles Dockerfiles, Taplo handles TOML and Prettier handles YAML, Markdown, JSON and XML. Plain text and systemd files get whitespace cleanup. Makefile normalization preserves recipe tabs and significant trailing spaces. A changed snapshot must produce identical output on the next pass before any source files are updated.
