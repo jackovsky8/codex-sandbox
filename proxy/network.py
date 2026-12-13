@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+from pathlib import Path
 import secrets
 import sqlite3
 import sys
@@ -74,11 +75,21 @@ def active():
         return set(db.execute("SELECT name,revision FROM domains WHERE status='approved'"))
 
 
+def bootstrap_domains():
+    # A previous decision is inactive when the entire domain is now a default.
+    path = Path("/config/domains.txt")
+    if not path.is_file():
+        return set()
+    entries = set(path.read_text().splitlines())
+    return {name for name in entries if "*." + name in entries}
+
+
 def handle(req):
     with database() as db:
         if req["action"] == "audit":
             return list(db.execute("SELECT * FROM events ORDER BY rowid DESC LIMIT 200"))
         if req["action"] == "list":
+            defaults = bootstrap_domains()
             return [
                 dict(
                     id=name,
@@ -96,6 +107,7 @@ def handle(req):
                 for name, status, rev, first, last, count, hosts in db.execute(
                     "SELECT * FROM domains ORDER BY first,name"
                 )
+                if name not in defaults
             ]
         action = req["action"]
         name = req["id"]

@@ -108,7 +108,7 @@ Only the service image is used. Service environment variables, dependencies, vol
 
 ### Java Testcontainers
 
-The sandbox sets `DOCKER_HOST=tcp://broker:2375` and `TESTCONTAINERS_HOST_OVERRIDE=broker`. The real Docker socket remains private. The broker handles cleanup, so Ryuk and client startup checks are disabled. Use `GenericContainer`, `getHost()`, `getMappedPort()` and an external readiness probe as in [the Java fixture](tests/java/Smoke.java). Tests that use exec, helper containers, fixed host ports or Docker socket mounts need changes.
+The sandbox sets `DOCKER_HOST=tcp://broker:2375` and `TESTCONTAINERS_HOST_OVERRIDE=broker`. The real Docker socket remains private. The broker handles cleanup, so Ryuk and client startup checks are disabled. Use `GenericContainer`, `getHost()`, `getMappedPort()` and an external readiness probe as in [the Java fixture](tests/java/Smoke.java). The standard Testcontainers 2.0.5 single-port readiness check is translated to a broker TCP connection to the approved service port. No command is executed in the container. Tests that use other exec commands, helper containers, fixed host ports or Docker socket mounts need changes.
 
 Exact catalog requests can run immediately. A new image may need an image lookup approval followed by a separate instance approval when the Java client submits its command and environment. Retry the tests after each decision. Image lookup permission alone never authorizes a container.
 
@@ -170,7 +170,7 @@ In the Codex shell, use `servicectl list`, `servicectl start cache-test`, `servi
 
 ## Review internet access
 
-Sandbox HTTPS connections are denied by default except for the exact bootstrap hosts in `config/domains.txt`. A blocked connection queues its registrable domain before DNS resolution. Open `make proxy-requests`, allow the domain and retry. This applies to package registries and GitHub too. Provisioning downloads and broker image pulls use separate, administrator-controlled networking.
+Sandbox HTTPS connections are denied by default except for the bootstrap hosts in `config/domains.txt`, including `oaiusercontent.com` and all its subdomains for file delivery. A blocked connection queues its registrable domain before DNS resolution. Open `make proxy-requests`, allow the domain and retry. This applies to package registries and GitHub too. Provisioning downloads and broker image pulls use separate, administrator-controlled networking.
 
 An approval covers all paths and subdomains on HTTPS port 443. The proxy uses a bundled Public Suffix List including private suffixes. It counts blocked attempts and retains up to 32 observed hostnames per domain. Denied entries stay denied until restored. Authentication headers still require a separate exact-host rule. Revocation interrupts active tunnels on the next policy check.
 
@@ -276,16 +276,39 @@ gh pr create --help
 
 1. If you previously used browser login inside Codex, run `gh auth logout --hostname github.com` there and [revoke the GitHub CLI OAuth grant](https://github.com/settings/applications) in your browser. Revocation can also affect your other GitHub CLI sessions.
 2. On the host, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose the resource owner, a short expiration and **Only select repositories**. Grant **Contents** read access for cloning or read and write for pushing. Add **Pull requests** read and write for creating PRs. Leave other optional permissions disabled.
-3. Run `make proxy-auth-github` on the host and paste the token at the hidden prompt. This replaces both exact-host rules for `github.com` (Git HTTPS) and `api.github.com` (API). Repeat to rotate. GitHub enforces repository permissions. The command checks the token format only.
-4. Inside the sandbox, let the CLI use a dummy value. The proxy supplies the real authorization headers.
+3. Run `make remote` to upgrade an older VM. The upgrade retires broad GitHub rules. Run `make proxy-auth-github` on the host. Enter comma-separated `OWNER/REPO` names and the token at the hidden prompt. Review the list and type `APPROVE`. Repeat to rotate or change repositories.
+4. Approve outbound access separately with `make proxy-requests` if needed. Inside the sandbox, use HTTPS and an already pushed branch for PR creation.
 
 ```sh
-export GH_TOKEN=proxy-placeholder
 gh repo clone OWNER/REPO
 gh pr list --repo OWNER/REPO
+gh pr create -R OWNER/REPO --head feature --base main --title "Change" --body "Details"
 ```
 
-Local commits require no GitHub token. The default agent instructions leave pushing and publishing to the operator. Every sandbox process can use the configured permissions. Public repositories remain readable. To withdraw access, revoke the token on GitHub and run `make proxy-auth-remove` once for each hostname.
+The host queries GitHub over HTTPS, rejects extra private repositories reported by the API and checks each selected name. Public metadata alone cannot prove token access. GitHub does not expose the token's selection setting here. Verify **Only select repositories** yourself. The proxy also checks each request against the exact names. Review access after a transfer or rename.
+
+The token travels over pinned SSH on stdin and persists in the private VM rules volume until removed or the VM is destroyed. Use `make proxy-auth-github-list` to inspect names and `make proxy-auth-github-remove` to remove both rules. Revoke retired tokens on GitHub separately. Every sandbox process can exercise these permissions. Local commits require no token.
+
+With enrollment enabled, the sandbox gh wrapper supplies a placeholder and uses Git HTTPS or REST for the commands above. Run each command with `--help` for supported flags. Other commands pass through to gh. Global GraphQL requests and unrelated writes are blocked. Only selected Git smart HTTP requests, repository metadata and simple REST reads, and PR creation receive credentials. Public reads remain anonymous outside the selection. Git LFS and commands requiring GraphQL are unsupported.
+
+### Bubblewrap cannot create a namespace
+
+If Codex reports `bwrap: No permissions to create a new namespace`, run `make vm-ssh` on the host. If you land at the vmadmin prompt, run `sudo sandbox shell`. Run these checks inside the container.
+
+```sh
+true
+cat /proc/sys/kernel/unprivileged_userns_clone
+unshare -Ur true
+codex sandbox linux -- true
+```
+
+If the ordinary shell works but the namespace checks fail, Codex may be blocked before it starts the requested command. The VM can report `1` while Docker seccomp or Ubuntu AppArmor still restricts nested namespaces. The message alone cannot identify the enforcing policy. Keep isolation enabled. Avoid changing sysctls, adding privileges or exposing the Docker socket. Image and domain approvals have no effect on namespace creation.
+
+For immediate verification, the operator can review and run a trusted project command manually in the ordinary sandbox shell. This uses the VM and container restrictions without the additional Codex workspace isolation. Instructions help an agent report the blocker but cannot grant kernel permissions.
+
+### Disposable Compose tests
+
+Use a stable, unique project name starting with `disposable-` for test stacks. Use prebuilt images, numeric nonroot users and a dedicated approved test service instead of shell exec. Run `docker compose -p disposable-example up -d`, then `docker compose -p disposable-example wait tests` for the service exit code. Always run `docker compose -p disposable-example down --volumes --remove-orphans` in cleanup. This removes broker-owned volumes declared by that project. Ordinary down preserves volumes. The wrapper accepts `up -d --build` with the same approved offline snapshot cache as `up -d`.
 
 ## Usage
 
@@ -312,7 +335,7 @@ Services: PostgreSQL at postgres:5432 (test/test, database test), Redis at redis
 - The broker alone receives the Docker socket. Its catalog API uses bodyless requests on port 8080. The restricted client API on port 2375 accepts structured requests on the private control network. Anyone in the sandbox can control approved projects. See [security boundaries](SECURITY.md).
 - Isolated Docker bridge gateway mode removes the host bridge address; the agent has no ordinary internet-facing network. Only the proxy has an uplink. The proxy permits HTTPS CONNECT to configured domains on TCP 443, resolves IPv4 and rejects non-global addresses, connects to the checked address, and does not permit raw HTTP. It inspects TLS only for authentication rules. It cannot prevent exfiltration to permitted destinations, or provide a comprehensive DNS/traffic security guarantee. DNS, proxy bypass behavior, and network isolation require testing on the target engine. Add an independent VM firewall and outbound DNS controls for a stronger boundary. Git over SSH is not enabled; use HTTPS. Maven proxy settings and HTTPS package registries are included. Review blocked domains with `make proxy-requests`. Never attach the agent to uplink.
 - Resource controls do not impose a storage quota. Set a VM disk quota; persistent volumes and image-created anonymous volumes can grow. Containers can communicate within their shared service network. Rootless Docker shares the host kernel, so use a dedicated VM for hostile code.
-- Native Codex workspace-write sandbox is configured. Nested sandboxing may fail under Docker seccomp or kernel user-namespace restrictions. Do not make the container privileged, expose the host socket or disable seccomp to fix it.
+- Codex uses the native `workspace-write` sandbox. If Bubblewrap cannot create a namespace, see the diagnostic below.
 
 ## Validation
 

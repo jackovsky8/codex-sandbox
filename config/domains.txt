@@ -1,4 +1,6 @@
-# Exact bootstrap endpoints only. Other destinations need operator approval.
+# Bootstrap hosts and OpenAI file delivery. Other destinations need approval.
 auth.openai.com
 api.openai.com
 chatgpt.com
+oaiusercontent.com
+*.oaiusercontent.com

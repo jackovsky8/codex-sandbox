@@ -81,7 +81,40 @@ def exchange(client, peer, host):
     header, value = rules.load(host)
     key = header.lower().encode()
     headers = [(k, v) for k, v in clean(req.headers) if k not in (key, b"expect")]
-    headers.extend([(key, value.encode()), (b"connection", b"close")])
+    if host in rules.GITHUB:
+        value = rules.github_header(host, req.method, req.target)
+        headers = [
+            (k, v)
+            for k, v in headers
+            if k
+            not in (
+                b"x-http-method-override",
+                b"x-method-override",
+                b"x-original-url",
+                b"x-rewrite-url",
+            )
+        ]
+        if (
+            not value
+            and req.method not in (b"GET", b"HEAD")
+            and not (
+                host == "github.com"
+                and req.method == b"POST"
+                and req.target.endswith(b"/git-upload-pack")
+            )
+        ):
+            client.sendall(
+                downstream.send(
+                    h11.Response(
+                        status_code=403,
+                        headers=[(b"content-length", b"0"), (b"connection", b"close")],
+                    )
+                )
+            )
+            return
+    if value:
+        headers.append((key, value.encode()))
+    headers.append((b"connection", b"close"))
     peer.sendall(upstream.send(h11.Request(method=req.method, target=req.target, headers=headers)))
     if downstream.they_are_waiting_for_100_continue:
         client.sendall(downstream.send(h11.InformationalResponse(status_code=100, headers=[])))

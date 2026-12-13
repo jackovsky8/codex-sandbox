@@ -5,6 +5,7 @@
 !settings.xml
 !servicectl
 !project.py
+!gh.py
 !toolchains.sh
 !toolchains-init.sh
 !workspace.sh

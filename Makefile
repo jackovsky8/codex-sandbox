@@ -130,8 +130,8 @@ stack-remote-pair: stack-remote-status ## Display a short-lived pairing code
 
 # -- Private HTTPS authentication
 
-.PHONY: proxy-auth-github proxy-auth-add proxy-auth-list proxy-auth-remove
-proxy-auth-github proxy-auth-add proxy-auth-list proxy-auth-remove: ## Manage exact-host HTTPS credentials inside the VM
+.PHONY: proxy-auth-github proxy-auth-github-list proxy-auth-github-remove proxy-auth-add proxy-auth-list proxy-auth-remove
+proxy-auth-github proxy-auth-github-list proxy-auth-github-remove proxy-auth-add proxy-auth-list proxy-auth-remove: ## Manage exact-host HTTPS credentials inside the VM
 	@bash vm/virtualbox/manage.sh $@
 
 # -- Administrator decisions

@@ -20,13 +20,15 @@ case "${1:-status}" in
             DOCKER_HOST="unix:///run/user/$uid/docker.sock" DOCKER_SOCKET="/run/user/$uid/docker.sock" \
             docker compose -f compose.yaml exec -T "${cmd[@]}"
         ;;
-    proxy-auth-github|proxy-auth-add|proxy-auth-list|proxy-auth-remove)
+    proxy-auth-github|proxy-auth-github-list|proxy-auth-github-remove|proxy-auth-add|proxy-auth-list|proxy-auth-remove)
         [[ $# == 1 ]] || exit 2
         uid=$(id -u sandbox)
         cd /opt/codex-sandbox
+        flags=()
+        if [[ $1 == proxy-auth-github ]]; then flags=(-T); fi
         exec runuser -u sandbox -- env -i HOME=/home/sandbox PATH=/usr/local/bin:/usr/bin:/bin \
             DOCKER_HOST="unix:///run/user/$uid/docker.sock" DOCKER_SOCKET="/run/user/$uid/docker.sock" \
-            docker compose -f compose.yaml run --rm --no-deps --pull never proxy-auth "${1#proxy-auth-}"
+            docker compose -f compose.yaml run "${flags[@]}" --rm --no-deps --pull never proxy-auth "${1#proxy-auth-}"
         ;;
     approvals|policies|audit|approval-show|approve|reject|revoke)
         case "$1" in

@@ -88,7 +88,10 @@ class Handler(BaseHTTPRequestHandler):
                     TUNNELS[watched] = token
                 if token not in network.active():
                     return self.send_error(403)
-            addresses = resolve(host)
+            try:
+                addresses = resolve(host)
+            except socket.gaierror:
+                return self.send_error(502, "DNS resolution failed for upstream IPv4 address")
             if not addresses:
                 return self.send_error(403)
             for a in addresses:

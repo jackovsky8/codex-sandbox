@@ -1,8 +1,6 @@
 """Offline proxy enrollment. No secret arguments, environment variables or logs."""
 
 from datetime import datetime, timedelta, timezone
-import base64
-import re
 import fcntl
 import getpass
 import json
@@ -115,6 +113,15 @@ def initialize():
     )
     keystore.chmod(0o644)
     os.replace(keystore, TRUST / "cacerts")
+    # Retire unscoped legacy rules. Never silently migrate broad credentials.
+    for host in rules.GITHUB:
+        (rules.RULES / (host + ".json")).unlink(missing_ok=True)
+    if (rules.RULES / "github-access").exists() and rules.github():
+        for host in rules.GITHUB:
+            write(rules.RULES / (host + ".pem"), issue(host, issuer))
+        write(TRUST / "github-enabled", b"1", True)
+    else:
+        (TRUST / "github-enabled").unlink(missing_ok=True)
     for path in rules.RULES.glob("*.json"):
         rules.load(path.stem)
         write(path.with_suffix(".pem"), issue(path.stem, issuer))
@@ -125,21 +132,37 @@ def main(action):
     if action == "init":
         return initialize()
     if action == "list":
+        if rules.github():
+            for host in rules.GITHUB:
+                print(host, "Authorization (repository restricted)")
         for path in sorted(rules.RULES.glob("*.json")):
             print(path.stem, rules.load(path.stem)[0])
         return
-    if action not in ("add", "remove", "github") or not sys.stdin.isatty():
-        raise ValueError("Use an interactive terminal")
-    if action == "github":
-        print("Replaces the Authorization rules for api.github.com and github.com.")
-        print("Choose Only select repositories on GitHub before creating the token.")
-        token = hidden("Fine-grained GitHub token (hidden): ")
-        if not re.fullmatch(r"github_pat_[A-Za-z0-9_]{1,512}", token):
-            raise ValueError("Expected a fine-grained token")
-        basic = base64.b64encode(("x-access-token:" + token).encode()).decode()
-        configure("api.github.com", "Authorization", "Bearer " + token)
-        configure("github.com", "Authorization", "Basic " + basic)
+    if action == "github-list":
+        current = rules.github()
+        print("\n".join(current[1]) if current else "No GitHub repositories configured.")
         return
+    if action == "github-remove":
+        (rules.RULES / "github-access").unlink(missing_ok=True)
+        (TRUST / "github-enabled").unlink(missing_ok=True)
+        for host in rules.GITHUB:
+            for ext in (".pem", ".json"):
+                (rules.RULES / (host + ext)).unlink(missing_ok=True)
+        print("Removed GitHub access.")
+        return
+    if action == "github":
+        token, repos = rules.selection(json.load(sys.stdin))
+        for host in rules.GITHUB:
+            write(rules.RULES / (host + ".pem"), issue(host, signer()))
+        write(
+            rules.RULES / "github-access",
+            json.dumps({"token": token, "repositories": repos}).encode(),
+        )
+        write(TRUST / "github-enabled", b"1", True)
+        print("Configured GitHub access.")
+        return
+    if action not in ("add", "remove") or not sys.stdin.isatty():
+        raise ValueError("Use an interactive terminal")
     host = rules.hostname(
         input("Hostname: ")
         .strip()
@@ -148,6 +171,8 @@ def main(action):
         .removesuffix("/")
         .removesuffix(":443")
     )
+    if host in rules.GITHUB:
+        sys.exit("Use the dedicated proxy-auth-github commands.")
     path = rules.RULES / (host + ".json")
     if action == "remove":
         path.unlink()

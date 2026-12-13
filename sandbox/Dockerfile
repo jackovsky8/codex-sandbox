@@ -15,6 +15,7 @@ RUN npm install -g --prefix /usr/local "@openai/codex@${CODEX_VERSION}" && codex
 RUN userdel -r ubuntu 2> /dev/null || true
 RUN useradd -m -u 1000 -s /bin/bash codex && mkdir -p /workspace /home/codex/.codex && chown -R 1000:1000 /workspace /home/codex
 COPY --chmod=755 project.py /usr/local/bin/docker
+COPY --chmod=755 gh.py /usr/local/bin/gh
 COPY servicectl /usr/local/bin/servicectl
 COPY config.toml /home/codex/.codex/config.toml
 COPY AGENTS.md /workspace/AGENTS.md

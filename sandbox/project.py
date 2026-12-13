@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import urllib.request
 import urllib.error
 
@@ -107,11 +108,25 @@ def main(args):
         args = args[2:]
     if args and args[0] in ("config", "version", "--help"):
         os.execv(CLI, [CLI, "compose", *flags, *args])
-    if not args or args[0] not in ("up", "start", "stop", "restart", "down", "ps", "logs", "run"):
-        sys.exit("Supported: compose [options] up -d/start/stop/restart/down/ps/logs/run")
+    if not args or args[0] not in (
+        "up",
+        "start",
+        "stop",
+        "restart",
+        "down",
+        "ps",
+        "logs",
+        "run",
+        "wait",
+    ):
+        sys.exit("Supported: compose [options] up -d/start/stop/restart/down/ps/logs/run/wait")
     op = args.pop(0)
-    if op == "up" and args and args[0] in ("-d", "--detach"):
-        args.pop(0)
+    if op == "up":
+        args = [arg for arg in args if arg not in ("-d", "--detach", "--build")]
+        if any(arg.startswith("-") for arg in args):
+            sys.exit("Only detached approved builds are supported")
+    if op == "down" and set(args) - {"--volumes", "-v", "--remove-orphans"}:
+        sys.exit("Only --volumes and --remove-orphans are supported")
     model = json.loads(
         subprocess.check_output([CLI, "compose", *flags, "config", "--format", "json"])
     )
@@ -126,6 +141,12 @@ def main(args):
                         sys.exit("Writable bind mounts are forbidden")
                     vol["snapshot"] = snapshot(vol.pop("source"))
     data = {"action": op, "project": model["name"], "targets": args}
+    if op == "down":
+        data.update(
+            targets=[],
+            volumes=bool({"--volumes", "-v"} & set(args)),
+            orphans="--remove-orphans" in args,
+        )
     if op == "up":
         data["model"] = model
     if op == "run":
@@ -136,6 +157,18 @@ def main(args):
         headers={"Content-Type": "application/json"},
     )
     try:
+        if op == "wait":
+            instance = None
+            for _ in range(900):
+                with urllib.request.urlopen(req, timeout=10) as response:
+                    state = json.load(response)
+                if instance and state["id"] != instance:
+                    sys.exit("Service instance replaced while waiting")
+                instance = state["id"]
+                if state["exit"] is not None:
+                    sys.exit(state["exit"])
+                time.sleep(1)
+            sys.exit("Timed out waiting for service")
         with urllib.request.urlopen(req, timeout=3600) as response:
             result = json.load(response)
             if op == "run":

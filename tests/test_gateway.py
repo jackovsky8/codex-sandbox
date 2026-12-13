@@ -118,6 +118,38 @@ class GatewayTests(unittest.TestCase):
             store.decide(db, key, "revoked", {})
             self.assertFalse(gateway.active(db, key))
 
+    def test_wait_and_cleanup(self):
+        client = MagicMock()
+        key = store.digest(self.req)
+        scope = self.req["scope"]
+        with store.journal() as db:
+            store.submit(db, self.req)
+            store.decide(db, key, "approved", {"ref": "pin"})
+            db.execute("INSERT INTO projects VALUES(?,?)", (scope, key))
+        job = MagicMock()
+        job.labels = {engine.SCOPE: scope, engine.LABEL: key, "com.docker.compose.service": "db"}
+        job.attrs = {"State": {"Status": "exited", "ExitCode": 12}}
+        client.containers.list.return_value = [job]
+        data = {"action": "wait", "project": "demo", "targets": ["db"]}
+        self.assertEqual(gateway.launch(client, data)["exit"], 12)
+        job.labels[engine.SCOPE] = "other"
+        with self.assertRaises(ValueError):
+            gateway.launch(client, data)
+        with self.assertRaises(ValueError):
+            gateway.launch(client, {"action": "down", "project": "demo", "volumes": True})
+        self.req["services"]["db"]["volumes"] = [{"source": "data"}]
+        volumes = [MagicMock() for _ in range(3)]
+        client.volumes.list.return_value = volumes
+        for vol in volumes:
+            vol.name = "sb-" + scope + "-data-data"
+            vol.attrs = {"Labels": {engine.SCOPE: scope}}
+        volumes[1].attrs = {"Labels": {engine.SCOPE: "other"}}
+        volumes[2].name += "-other"
+        engine.remove_volumes(client, self.req)
+        volumes[0].remove.assert_called_once()
+        for vol in volumes[1:]:
+            vol.remove.assert_not_called()
+
     def test_deny_unsafe_compose(self):
         for option in (
             {"privileged": True},
@@ -193,6 +225,41 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.decide(db, old, "approved", {})
         self.assertNotIn("sensitive", store.summary(self.req))
+
+    def test_tc_readiness(self):
+        cmd = [
+            "/bin/sh",
+            "-c",
+            "while true; do ( true && ( grep -i ':0*1538' /proc/net/tcp* || nc -vz -w 1 localhost 5432 || /bin/bash -c '</dev/tcp/localhost/5432' ) ) && exit 0 || sleep 0.1; done",
+        ]
+        self.assertEqual(gateway.probe_port(cmd, [5432]), 5432)
+        for bad in (["id"], cmd[:2] + [cmd[2] + "; id"], cmd[:2] + ["true"]):
+            with self.assertRaises(ValueError):
+                gateway.probe_port(bad, [5432])
+        with self.assertRaises(ValueError):
+            gateway.probe_port(cmd, [6379])
+        with self.assertRaisesRegex(ValueError, "Container ID mismatch"):
+            gateway.register_probe(None, "cid", {"containerId": "other", "Cmd": cmd})
+        relay = MagicMock(destination=("172.18.0.2", 5432))
+        with (
+            patch.dict(gateway.PROBES, {}),
+            patch.dict(gateway.RELAYS, {("cid", 5432): relay}),
+            patch.object(gateway.socket, "create_connection") as connect,
+        ):
+            for removed in (False, True):
+                gateway.PROBES["id"] = {
+                    "key": ("cid", 5432),
+                    "relay": relay,
+                    "expires": float("inf"),
+                    "state": "created",
+                }
+                if removed:
+                    gateway.forget("cid")
+                with self.assertRaises(ValueError):
+                    gateway.readiness("id", "start", {"execId": "other"})
+                gateway.readiness("id", "start", {"execId": "id", "Detach": False, "Tty": False})
+                self.assertEqual(gateway.readiness("id", "json", {})["ExitCode"], int(removed))
+            connect.assert_called_once_with(relay.destination, timeout=1)
 
     def test_no_boot_start(self):
         with patch.dict(

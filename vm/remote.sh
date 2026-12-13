@@ -9,7 +9,7 @@ marker=/etc/codex-sandbox
 }
 pending=$marker/first-boot-pending
 if [[ $1 == install && $EUID == 0 ]]; then
-    if [[ ! -e $marker/review-v1 || -f $pending ]]; then
+    if [[ ! -e $marker/review-v6 || -f $pending ]]; then
         update=$(dirname "$(dirname "$(realpath "$0")")")
         cd "$update"
         dest=/opt/codex-sandbox
@@ -45,7 +45,7 @@ if [[ $1 == install && $EUID == 0 ]]; then
             as_user make -C "$dest" start
             as_user make -C "$dest" security-test
         fi
-        touch "$marker/review-v1"
+        touch "$marker/review-v6"
     fi
     install -o root -g root -m 755 "$0" "$helper"
     rule=$(mktemp)
@@ -53,7 +53,7 @@ if [[ $1 == install && $EUID == 0 ]]; then
     for action in remote remote-status remote-stop remote-pair; do
         echo "vmadmin ALL=(sandbox) NOPASSWD: $helper $action"
     done >"$rule"
-    for action in shell docker-review network-review policies audit proxy-auth-add proxy-auth-list proxy-auth-remove proxy-auth-github; do
+    for action in shell docker-review network-review policies audit proxy-auth-add proxy-auth-list proxy-auth-remove proxy-auth-github proxy-auth-github-list proxy-auth-github-remove; do
         echo "vmadmin ALL=(root) NOPASSWD: /usr/local/bin/sandbox $action"
     done >>"$rule"
     for action in approval-show approve reject revoke; do

@@ -24,6 +24,7 @@ API = "1.47"
 LOCK = threading.RLock()
 TTL = 4 * 3600
 RELAYS = {}
+PROBES = {}
 ADDRESS = None
 CLIENT = None
 CATALOG = {}
@@ -73,6 +74,94 @@ def mappings(item, ports):
             RELAYS[k] = listener
         result[f"{port}/tcp"] = [{"HostIp": ADDRESS, "HostPort": str(RELAYS[k].server_address[1])}]
     return result
+
+
+def probe_port(cmd, ports):
+    # Recognize the single-port Testcontainers readiness request only. Never run it.
+    require(
+        isinstance(cmd, list)
+        and len(cmd) == 3
+        and cmd[:2] == ["/bin/sh", "-c"]
+        and isinstance(cmd[2], str),
+        "Docker exec disabled",
+    )
+    for port in ports:
+        expected = (
+            f"while true; do ( true && ( grep -i ':0*{port:x}' /proc/net/tcp* || "
+            f"nc -vz -w 1 localhost {port} || /bin/bash -c '</dev/tcp/localhost/{port}' )"
+            " ) && exit 0 || sleep 0.1; done"
+        )
+        if cmd[2].replace(" ", "") == expected.replace(" ", ""):
+            return port
+    raise ValueError("Only the standard single-port readiness check is supported")
+
+
+def register_probe(client, cid, data):
+    require(data.pop("containerId", cid) == cid, "Container ID mismatch")
+    engine.fields(
+        data,
+        "Cmd AttachStdout AttachStderr AttachStdin Tty Privileged User WorkingDir Env DetachKeys",
+    )
+    require(
+        not any(
+            value for k, value in data.items() if k not in ("Cmd", "AttachStdout", "AttachStderr")
+        ),
+        "Docker exec disabled",
+    )
+    item = owned(client, cid)
+    with store.journal() as db:
+        require(authorized(db, item.labels[engine.LABEL]), "Authorization expired")
+        ports = tc_ports(db, item)
+    port = probe_port(data["Cmd"], ports)
+    mappings(item, [port])
+    now = time.monotonic()
+    for ident, record in list(PROBES.items()):
+        if record["expires"] < now:
+            del PROBES[ident]
+    require(len(PROBES) < 64, "Readiness check quota exceeded")
+    ident = uuid.uuid4().hex + uuid.uuid4().hex
+    PROBES[ident] = {
+        "key": (cid, port),
+        "relay": RELAYS[cid, port],
+        "expires": now + 90,
+        "state": "created",
+    }
+    return ident
+
+
+def readiness(ident, op, data):
+    # Wait outside the global Docker API lock. Stop/restart invalidates the relay.
+    with LOCK:
+        probe = PROBES.get(ident)
+        require(probe and probe["expires"] > time.monotonic(), "Unknown readiness check")
+        if op == "json":
+            require(not data and probe["state"] == "finished")
+            del PROBES[ident]
+            return {
+                "ID": ident,
+                "Running": False,
+                "ExitCode": probe["exit"],
+                "ContainerID": probe["key"][0],
+            }
+        require(data.pop("execId", ident) == ident, "Readiness check ID mismatch")
+        engine.fields(data, "Detach Tty ConsoleSize stdin")
+        require(not any(data.values()) and probe["state"] == "created")
+        probe["state"] = "waiting"
+    deadline = time.monotonic() + 55
+    code = 1
+    while time.monotonic() < deadline:
+        with LOCK:
+            if RELAYS.get(probe["key"]) is not probe["relay"]:
+                break
+        try:
+            with socket.create_connection(probe["relay"].destination, timeout=1):
+                code = 0
+                break
+        except OSError:
+            time.sleep(0.25)
+    with LOCK:
+        probe.update(state="finished", exit=code)
+    return b""
 
 
 def forget(cid):
@@ -309,7 +398,16 @@ def release(client, scope):
 
 def launch(client, data):
     action = data["action"]
+    engine.fields(
+        data, "action project targets " + {"down": "volumes orphans", "up": "model"}.get(action, "")
+    )
+    require(all(type(data.get(k, False)) is bool for k in ("volumes", "orphans")))
     scope = "compose-" + engine.name(data["project"])
+    if data.get("volumes"):
+        require(
+            scope.startswith("compose-disposable-"),
+            "Volume cleanup requires a disposable- project name",
+        )
     if action == "up":
         body = engine.project(data["model"])
         require(body["scope"] == scope)
@@ -326,14 +424,40 @@ def launch(client, data):
             require(len(others) + len(body["services"]) <= 24, "Instance quota exceeded")
             db.execute("INSERT OR REPLACE INTO projects VALUES(?,?)", (scope, key))
             db.commit()
+        if action == "wait":
+            targets = data["targets"]
+            require(
+                isinstance(targets, list)
+                and len(targets) == 1
+                and engine.name(targets[0]) in body["services"],
+                "Specify one approved service",
+            )
+            jobs = [
+                c
+                for c in instances(client)
+                if c.labels.get(engine.SCOPE) == scope
+                and c.labels.get(engine.LABEL) == key
+                and c.labels.get("com.docker.compose.service") == targets[0]
+            ]
+            require(len(jobs) == 1, "Expected one service instance")
+            state = jobs[0].attrs["State"]
+            require(state["Status"] in ("running", "created", "exited"), "Unexpected service state")
+            return {
+                "exit": state["ExitCode"] if state["Status"] == "exited" else None,
+                "id": jobs[0].id,
+            }
         if action in ("down", "stop", "restart", "up"):
             for previous in instances(client):
                 if previous.labels.get(engine.SCOPE) == scope:
                     forget(previous.id)
         if action in ("up", "start"):
             engine.managed_network(client, scope)
-        output = engine.compose(client, key, body, pins, action, data.get("targets", []), db)
+        output = engine.compose(
+            client, key, body, pins, action, data.get("targets", []), db, data.get("orphans", False)
+        )
         if action == "down":
+            if data.get("volumes"):
+                engine.remove_volumes(client, body)
             db.execute("DELETE FROM projects WHERE scope=?", (scope,))
             release(client, scope)
         for item in instances(client):
@@ -448,6 +572,17 @@ class Handler(BaseHTTPRequestHandler):
                         "OperatingSystem": "Linux",
                     },
                 )
+            probe = re.fullmatch(r"/exec/([0-9a-f]{64})/(start|json)", path)
+            if probe:
+                require(not query and self.command == ("POST" if probe[2] == "start" else "GET"))
+                result = readiness(probe[1], probe[2], data)
+                return self.send(
+                    200,
+                    result,
+                    "application/vnd.docker.raw-stream"
+                    if probe[2] == "start"
+                    else "application/json",
+                )
             with LOCK, closing(CLIENT()) as client:
                 self.dispatch(client, path, query, data)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError) as e:
@@ -483,7 +618,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(
                     200, engine.run_probe(c, key, body, pins, "probe-" + uuid.uuid4().hex)
                 )
-            return self.send(200, {"message": launch(c, data)})
+            output = launch(c, data)
+            return self.send(200, output if data["action"] == "wait" else {"message": output})
         if (
             path in ("/networks/prune", "/volumes/prune", "/images/prune", "/containers/prune")
             and method == "POST"
@@ -498,6 +634,10 @@ class Handler(BaseHTTPRequestHandler):
             )
             # Session containers are removed individually. Never forward a daemon prune.
             return self.send(200, {path.split("/")[1].title() + "Deleted": [], "SpaceReclaimed": 0})
+        probe = re.fullmatch(r"/containers/([0-9a-f]{64})/exec", path)
+        if probe:
+            require(method == "POST" and not q)
+            return self.send(201, {"Id": register_probe(c, probe[1], data)})
         if path == "/containers/create" and method == "POST":
             item = create_tc(c, data)
             return self.send(201, {"Id": item.id, "Warnings": []})

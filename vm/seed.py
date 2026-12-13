@@ -21,7 +21,7 @@ sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/sa
 sandbox/servicectl sandbox/settings.xml scripts/setup.sh scripts/pair.sh scripts/resolve.py
 tests/security.sh vm/bootstrap.sh vm/cloud-init.yaml vm/seed.py vm/first_boot.py vm/images.json
 vm/README.md vm/config.example.env vm/systemd/codex-sandbox.service
-broker/server.py broker/approvals.py broker/engine.py broker/gateway.py sandbox/project.py
+broker/server.py broker/approvals.py broker/engine.py broker/gateway.py sandbox/project.py sandbox/gh.py
 tests/services.sh tests/test_gateway.py tests/integration.sh tests/java/pom.xml tests/java/Smoke.java
 proxy/network.py proxy/server.py proxy/rules.py proxy/https.py proxy/admin.py tests/test_auth.py tests/test_broker.py tests/test_proxy.py tests/test_vm.py
 vm/modules/prerequisites.sh vm/modules/users.sh vm/modules/hardening.sh vm/modules/firewall.sh

@@ -220,7 +220,13 @@ def project(model):
             fields(v or {}, "name internal ipam" if objects is networks else "name")
             require(not (v or {}).get("ipam"), "Custom routing is forbidden")
     require(0 < len(model["services"]) <= 12 and len(volumes) <= 24, "Project quota exceeded")
-    services = {name(k): service(v, volumes, networks) for k, v in model["services"].items()}
+    services = {}
+    for k, v in model["services"].items():
+        name(k)
+        try:
+            services[k] = service(v, volumes, networks)
+        except ValueError as exc:
+            raise ValueError(f"Service {k}: {exc}") from None
     require(all(set(s["depends_on"]) <= services.keys() for s in services.values()))
     refs = sorted({s["image"] if "image" in s else s["build"]["base"] for s in services.values()})
     return {"scope": "compose-" + scope, "services": services, "images": refs}
@@ -336,7 +342,23 @@ def volume(client, scope, mount):
     return suffix, vol, result
 
 
-def compose(client, key, body, pins, action, targets, db):
+def remove_volumes(client, body):
+    scope = body["scope"]
+    owned = set()
+    for service_spec in body["services"].values():
+        for mount in service_spec["volumes"]:
+            suffix = (
+                "snap-" + digest(mount["snapshot"])
+                if "snapshot" in mount
+                else "data-" + mount["source"]
+            )
+            owned.add("sb-" + scope + "-" + suffix)
+    for volume_obj in client.volumes.list(filters={"label": SCOPE + "=" + scope}):
+        if volume_obj.name in owned and (volume_obj.attrs.get("Labels") or {}).get(SCOPE) == scope:
+            volume_obj.remove()
+
+
+def compose(client, key, body, pins, action, targets, db, orphans=False):
     scope = body["scope"]
     require(action in ("up", "start", "stop", "down", "restart", "ps", "logs"))
     require(isinstance(targets, list) and all(name(t) in body["services"] for t in targets))
@@ -376,6 +398,7 @@ def compose(client, key, body, pins, action, targets, db):
         model["services"][n] = s
     opts = {
         "up": ["-d", "--no-build", "--pull", "never", "--remove-orphans"],
+        "down": ["--remove-orphans"] if orphans else [],
         "logs": ["--tail", "100", "--no-color"],
     }.get(action, [])
     result = subprocess.run(
@@ -391,7 +414,10 @@ def compose(client, key, body, pins, action, targets, db):
         },
         cwd="/tmp",
     )
-    require(not result.returncode, "Compose failed: " + result.stderr[-1800:])
+    require(
+        not result.returncode,
+        f"Compose {action} failed (exit {result.returncode}). Check compose ps and service logs.",
+    )
     return (result.stdout + result.stderr)[-65536:]
 
 

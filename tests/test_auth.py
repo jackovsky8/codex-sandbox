@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -55,6 +56,11 @@ class ValidationTests(unittest.TestCase):
 
 
 class Origin(BaseHTTPRequestHandler):
+    def handle(self):
+        # Negative origin tests deliberately close the TLS tunnel before a request.
+        with contextlib.suppress(ConnectionResetError):
+            super().handle()
+
     def log_message(self, *args):
         pass
 
@@ -202,22 +208,80 @@ class IntegrationTests(unittest.TestCase):
     def test_github_enrollment(self):
         token = "github_" + "pat_example"
         output = io.StringIO()
-        with (
-            patch("sys.stdin.isatty", return_value=True),
-            patch("getpass.getpass", side_effect=["classic", token]),
-            contextlib.redirect_stdout(output),
-        ):
-            with self.assertRaises(ValueError):
+
+        def enroll(value):
+            record = {"token": value, "repositories": ["Owner/Project"]}
+            with patch("sys.stdin", io.StringIO(json.dumps(record))):
                 self.admin.main("github")
+
+        with contextlib.redirect_stdout(output):
+            with self.assertRaises(ValueError):
+                enroll("classic")
             self.assertIsNone(rules.load("github.com"))
-            self.admin.main("github")
-            self.admin.main("list")
+            enroll(token)
+            self.admin.main("github-list")
+            self.admin.initialize()
+        self.assertIn("owner/project", output.getvalue())
+        self.assertTrue((self.admin.TRUST / "github-enabled").exists())
         basic = base64.b64encode(("x-access-token:" + token).encode()).decode()
-        self.assertEqual(rules.load("api.github.com"), ("Authorization", "Bearer " + token))
-        self.assertEqual(rules.load("github.com"), ("Authorization", "Basic " + basic))
+        header = rules.github_header
+        self.assertEqual(
+            header("api.github.com", b"POST", b"/repos/OWNER/project/pulls"), "Bearer " + token
+        )
+        self.assertEqual(
+            header("github.com", b"POST", b"/owner/project.git/git-receive-pack"), "Basic " + basic
+        )
+        self.assertEqual(
+            header("github.com", b"GET", b"/owner/project.git/info/refs?service=git-upload-pack"),
+            "Basic " + basic,
+        )
+        for target in (
+            b"/graphql",
+            b"/repos/owner/project2/pulls",
+            b"/repos/owner/project/../other",
+            b"/repos/owner/project/%2e%2e",
+            b"/repos/owner/project%2fother",
+            b"/user",
+        ):
+            for method in (b"GET", b"POST"):
+                self.assertIsNone(header("api.github.com", method, target))
+        self.assertIsNone(header("github.com", b"POST", b"/owner/other.git/git-receive-pack"))
         self.assertIsNone(rules.load("other.github.com"))
+        with contextlib.redirect_stdout(output):
+            self.admin.main("github-remove")
+        self.assertIsNone(rules.load("github.com"))
+        self.assertFalse((self.admin.TRUST / "github-enabled").exists())
         self.assertNotIn(token, output.getvalue())
         self.assertNotIn(basic, output.getvalue())
+
+    def test_github_exchange(self):
+        from unittest.mock import MagicMock
+
+        token = "github_" + "pat_synthetic"
+        record = {"token": token, "repositories": ["demo/a"]}
+        with patch("sys.stdin", io.StringIO(json.dumps(record))):
+            self.admin.main("github")
+        for method, path, expected in (
+            ("GET", "/repos/demo/a", 200),
+            ("GET", "/repos/demo/b", 200),
+            ("POST", "/repos/demo/b/pulls", 403),
+            ("POST", "/graphql", 403),
+            ("POST", "/repos/demo/a/pulls", 200),
+        ):
+            client, peer = MagicMock(), MagicMock()
+            client.recv.return_value = (
+                f"{method} {path} HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: user-value\r\nContent-Length: 0\r\n\r\n"
+            ).encode()
+            peer.recv.return_value = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            self.https.exchange(client, peer, "api.github.com")
+            sent = b"".join(call.args[0] for call in peer.sendall.call_args_list)
+            received = b"".join(call.args[0] for call in client.sendall.call_args_list)
+            self.assertIn(f"HTTP/1.1 {expected}".encode(), received)
+            self.assertNotIn(token.encode(), received)
+            self.assertNotIn(b"user-value", sent)
+            self.assertEqual(token.encode() in sent, path.startswith("/repos/demo/a"))
+            if expected == 403:
+                self.assertFalse(sent)
 
     def test_clients(self):
         base = "https://" + self.host
