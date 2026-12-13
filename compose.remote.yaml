@@ -1,6 +1,6 @@
 services:
   codex:
-    command: [codex, remote-control, --no-daemon]
+    command: [codex, app-server, --remote-control, --listen, unix://]
     restart: unless-stopped
     logging:
       driver: 'none'

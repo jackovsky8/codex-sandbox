@@ -6,7 +6,7 @@
       <protocol>http</protocol>
       <host>proxy</host>
       <port>3128</port>
-      <nonProxyHosts>localhost|127.*|broker|postgres|redis|keycloak|wiremock</nonProxyHosts>
+      <nonProxyHosts>localhost|127.*|broker|${env.JAVA_SERVICE_HOSTS}</nonProxyHosts>
     </proxy>
   </proxies>
 </settings>

@@ -1,0 +1,30 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:16-bookworm
+    port: 5432
+    user: '999:999'
+    memory: 768m
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: test
+      PGDATA: /var/lib/postgresql/data/pgdata
+  redis:
+    image: docker.io/library/redis:7-bookworm
+    port: 6379
+    user: '999:999'
+    memory: 256m
+    command: [redis-server, '--save', '', '--appendonly', 'no']
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    port: 8080
+    user: '1000:0'
+    memory: 1536m
+    command: [start-dev]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: test
+  wiremock:
+    image: docker.io/wiremock/wiremock:3.13.1
+    port: 8080
+    memory: 512m

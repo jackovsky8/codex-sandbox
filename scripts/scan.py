@@ -43,7 +43,7 @@ for raw in files.split(b"\0"):
     if (
         path.name.startswith(".env")
         and path.name != ".env.example"
-        or path.name in {"auth.json", "approved.json", "candidates.json"}
+        or path.name in {"auth.json", "approved.json", "candidates.json", "services.local.yaml"}
         or any(re.search(pattern, path.read_bytes()) for pattern in patterns)
     ):
         print("Review sensitive file:", path, file=sys.stderr)

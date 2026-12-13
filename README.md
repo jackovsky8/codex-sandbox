@@ -2,15 +2,182 @@
 
 Single-user, single-workspace development harness with optional ChatGPT Remote. Designed for a **dedicated non-sudo Linux account inside a dedicated VM**, with its own rootless Docker daemon. Do not run this alongside sensitive workloads on your regular Docker daemon. This is a runnable implementation candidate, not an independently audited security product.
 
-## Dedicated VM deployment
+## Start ChatGPT Remote
 
-See the [Ubuntu Server 26.04 LTS installer](vm/README.md) for VirtualBox automation and installation on a fresh Proxmox or cloud guest. Run `make vm-create` on a Linux VirtualBox host or `sudo make vm-bootstrap` from a trusted checkout inside a fresh guest.
+From a private terminal on your Linux host, install the [VirtualBox prerequisites](vm/README.md#virtualbox-on-linux) and run this command in the repository.
 
-## Prerequisites
+```sh
+make remote
+```
 
-Linux, Docker Engine 28+ rootless, Compose v2, cgroup v2 with systemd, Python 3, GNU Make, outbound internet for initial image pulls/builds. Rootless installation: https://docs.docker.com/engine/security/rootless/. Run every command below as the dedicated account, never sudo. Set a VM disk size/quota and firewall that denies access to host/LAN services (including public IPs that route back to your LAN). Do not mount host directories or secrets. The setup checks rootless mode, not whether the account or VM is actually dedicated.
+The launcher creates a headless Ubuntu VM or starts your existing one. It waits for provisioning and checks the sandbox. First boot can take several minutes. Leave the terminal open until pairing finishes.
 
-## Install
+1. **Existing SSH-enabled VM only.** On the first connection, compare the SSH fingerprint with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the VirtualBox console. Enter the guest `vmadmin` password when prompted to install the launcher. Your workspace stays in place.
+2. **Sign in when prompted.** Follow the device login instructions in your terminal. Keep login and pairing codes private.
+3. **Open Remote in ChatGPT** with the same account. Pair using the displayed code, select the sandbox and start prompting in `/workspace`. Try “Create a hello.txt file containing Hello and show me its contents.”
+
+You can close the terminal after setup. Leave the host and VM running. Run `make remote` again after a restart. The launcher reuses saved credentials and skips pairing if it previously issued a code. Only the app can confirm connectivity.
+
+| Host command         | Purpose                                                                    |
+| -------------------- | -------------------------------------------------------------------------- |
+| `make remote-status` | Check the VM, containers, login and local Remote process                   |
+| `make remote-pair`   | Request another short-lived code if pairing expired or you changed devices |
+| `make remote-stop`   | Disable Remote and return to the idle container, interrupting active tasks |
+| `make vm-stop`       | Shut down the VM while retaining the workspace and Remote preference       |
+| `make vm-ssh`        | Connect for administration and troubleshooting                             |
+
+Fresh automated VMs use the repository's reviewed default service policy. A custom or changed policy requires explicit approval. The launcher generates a per-VM SSH key and a console recovery password under `.vm/<VM_NAME>/`. Protect this Git-ignored directory. Never share it or commit it.
+
+See [VM administration and recovery](vm/README.md) for SSH, console access, manual setup and older guests. Existing VMs without SSH require manual setup. The launcher never replaces an existing VM.
+
+## Run project dependencies on demand
+
+Startup only builds the sandbox infrastructure. Application images are pulled by digest when used. Keycloak, Redis and other test dependencies stay stopped until requested.
+
+### Inside the sandbox
+
+Use a project under `/workspace` with its own Compose file. The repository stores no application-specific configuration. Select a different project name for each parallel run.
+
+```sh
+docker compose -p integration up -d
+```
+
+A new configuration returns an approval ID before the broker creates any containers. Give the ID to the operator. Unsupported options fail immediately and cannot be approved.
+
+### On the host
+
+Use the VM administrator password. For automatically created VMs it is in the private `.vm/<VM_NAME>/recovery-password` file. Keep this terminal private.
+
+```sh
+make approvals
+make approval-show REQUEST=0123456789ab
+make approve REQUEST=0123456789ab
+```
+
+Substitute the actual ID. Check the images, resolved digests, limits, commands, environment names and snapshot hashes. Inspect the corresponding files privately before trusting a hash. Type the displayed confirmation including the ID. A changed Compose request supersedes a pending review for the same project. Approved policies remain valid until revoked.
+
+| Host command             | Purpose                                           |
+| ------------------------ | ------------------------------------------------- |
+| `make reject REQUEST=id` | Discard a pending request                         |
+| `make policies`          | List approved request IDs                         |
+| `make revoke POLICY=id`  | Withdraw approval and remove matching instances   |
+| `make audit`             | Show the last 200 recorded decisions and requests |
+
+### Retry inside the sandbox
+
+```sh
+docker compose -p integration up -d
+docker compose -p integration ps
+docker compose -p integration logs
+docker compose -p integration stop
+docker compose -p integration start
+docker compose -p integration restart
+docker compose -p integration down
+```
+
+Connect from Codex to `broker` and the dynamic TCP port reported by `ps`. Ports may change on restart. Services within the project use Compose service names. No port is published on the VM or host. Run `down` before switching an active project to a different approved configuration. Named project volumes persist across `down`. Use disposable data.
+
+### One-off PHP tests
+
+For a prebuilt Compose service, the sandbox accepts this restricted form.
+
+```sh
+docker compose run --rm --no-deps --volume "$PWD:/src:ro" --entrypoint php web -n /src/scripts/probe.php example
+```
+
+The first attempt queues an approval for the exact image, PHP files, script and arguments. Use `make approvals`, inspect each request with `make approval-show REQUEST=id`, then use `make approve REQUEST=id` for each trusted case and rerun the tests. Different test arguments create separate requests.
+
+Only the service image is used. Service environment variables, dependencies, volumes and networks are omitted. The broker runs a disposable non-root container offline with a read-only source snapshot and a 60-second wait limit. The wrapper sends up to 5 MiB of PHP files under the source directory, excluding hidden paths, vendor, node_modules, target and build. Keep credentials out of these files. Each output stream is limited to the last 64 KiB.
+
+### Compatibility limits
+
+- The sandbox wrapper uses the Docker Compose plugin to render configuration. The broker reconstructs a constrained Compose project and uses Compose for execution. Use global `-f`, `-p`, `--profile`, `--env-file` or `--project-directory` before the subcommand. Startup is detached. Use a dedicated test file if the original stack needs unsupported settings.
+- Each project has one isolated network. Supported features include service dependencies, health checks, completed init jobs, named volumes and read-only workspace file snapshots. Use a numeric non-root UID:GID. The default is `1000:1000`. Restart policies are forced off. Custom routing, outbound networks, privileged features, host paths and arbitrary exec are unavailable.
+- Use explicit tags or SHA256 digests on Docker Hub, Quay or GHCR. A change to a command, entrypoint, test environment value, health check, build input or mounted snapshot needs approval. Use disposable test values. The full approved request is private to the broker.
+- Builds use one offline stage with a pinned base and a restricted instruction set. Use a small clean context without symlinks, Git metadata, secrets or .env files. All files are included regardless of .dockerignore. Limits are 5 MiB per client snapshot and 8 MiB per encoded request. Use externally built pinned images for larger or network-dependent builds.
+- Limits are 12 services per project, 24 managed project and Testcontainers instances in aggregate and 64 active port mappings. Project containers use one CPU, 1 GiB memory and 256 PIDs each. Instances expire after four hours. Use separate VMs for mutually untrusted projects.
+
+### Java Testcontainers
+
+The sandbox sets `DOCKER_HOST=tcp://broker:2375` and `TESTCONTAINERS_HOST_OVERRIDE=broker`. The real Docker socket remains private. The broker handles cleanup, so Ryuk and client startup checks are disabled. Use `GenericContainer`, `getHost()`, `getMappedPort()` and an external readiness probe as in [the Java fixture](tests/java/Smoke.java). Tests that use exec, helper containers, fixed host ports or Docker socket mounts need changes.
+
+Exact catalog requests can run immediately. A new image may need an image lookup approval followed by a separate instance approval when the Java client submits its command and environment. Retry the tests after each decision. Image lookup permission alone never authorizes a container.
+
+## Custom allowed images
+
+### Before VM creation
+
+Install PyYAML (`sudo apt install python3-yaml` on Ubuntu). Start with the [example](config/services.example.yaml). Copy it to `config/services.local.yaml` if you do not already have one, or merge the new entry under your existing `services` key.
+
+```yaml
+services:
+  cache-test:
+    image: docker.io/library/redis:7-bookworm
+    port: 6379
+    memory: 256m
+    user: '999:999'
+    command: [redis-server, '--save', '', '--appendonly', 'no']
+```
+
+Run `make remote`, `make vm-create` or `make cloud-init` for a new VM. The host resolves additional tags with Docker Buildx. For a host without Buildx or for manual `sudo make vm-bootstrap`, use an exact `repository@sha256:…` reference instead. Review the policies and digests before typing `APPROVE`. The seed includes the local definitions and frozen digests, so the guest pulls the approved versions even if tags move. Registry access must work from the guest. Host credentials are never bundled.
+
+The local file is Git-ignored but included in the private seed. Use disposable test data only. Keep deployment credentials and production secrets out of definitions. Changes on your host affect future seeds only.
+
+### Inside a provisioned VM
+
+Run these commands as `vmadmin` in the guest console. Exit the Codex container first.
+
+```sh
+sudo sandbox images
+sudo sandbox image-add
+sudo sandbox images
+sudo sandbox image-approve
+```
+
+The wizard asks for a service name, image, TCP port, memory, UID:GID, environment and command. The last two inputs accept JSON, for example `{"APP_MODE":"test"}` and `["redis-server","--save","","--appendonly","no"]`. Press Enter to keep a default. Use `{}` or `[]` to clear the respective field. Choose a new name if you already provisioned the example.
+
+Changes remain pending until approval. **Finish active work before approving.** Applying a running stack's catalog recreates the broker and Codex containers to refresh policies and proxy exclusions. Workspace and home volumes persist. Changed and removed dependencies lose their disposable data. When the stack is stopped, run `sudo sandbox start` after approval.
+
+```sh
+# Edit a local service or refresh a tag, then review and apply.
+sudo sandbox image-update cache-test
+sudo sandbox image-approve
+
+# Remove a local service and revoke its approval.
+sudo sandbox image-remove cache-test
+sudo sandbox image-approve
+```
+
+In the Codex shell, use `servicectl list`, `servicectl start cache-test`, `servicectl status cache-test`, `servicectl logs cache-test` and `servicectl stop cache-test`. Connect to `cache-test:6379` on the isolated network. The agent has no catalog management API.
+
+### Policy and lifecycle
+
+- [config/services.yaml](config/services.yaml) defines the built-ins. [vm/images.json](vm/images.json) pins their first-boot versions. Local names must be distinct, start with a lowercase letter, end with a letter or digit and use at most 32 lowercase letters, digits or hyphens. Infrastructure names are reserved.
+- Required fields are `image`, `port` (1–65535) and `memory` (32m–4096m). Optional fields are `user` (numeric UID:GID, default `1000:1000`), `command` (string array) and `environment` (string values). Quote numeric and boolean environment values. Select an image that runs as a non-root user without additional capabilities.
+- Legacy `autostart` fields are ignored. Only the explicit service integration test starts all catalog dependencies.
+- Image updates refresh only the selected tag. Built-ins can be refreshed but cannot be removed through the wizard. Configuration cannot grant arbitrary Docker parameters, host mounts, privileged access or published ports.
+- For manual installations, use `make images`, `make image-add`, `make image-update NAME=cache-test`, `make image-remove NAME=cache-test` and `make image-approve`. To discard pending edits and resolve every tag from YAML again, run `make resolve-images`. Inspect the full pending snapshot in `config/candidates.json` privately. Approval stores the complete policy in `config/approved.json` and rewrites local additions in `config/services.local.yaml`. Do not edit the generated snapshots.
+- Older guests need the updated installer and rebuilt containers. See [upgrading an existing VM](vm/README.md#upgrading-an-existing-vm).
+
+## Authenticate to an HTTPS site
+
+Run `make remote` once to upgrade an older VM. Finish active work first because this can rebuild the sandbox. Then run these commands on the host in an interactive terminal.
+
+- `make proxy-auth-add` prompts for an exact hostname such as `api.example.com` or `https://api.example.com/`, a header name (default `Authorization`) and a hidden value. Enter the complete value including any scheme such as `Bearer`. Repeat to replace the rule.
+- `make proxy-auth-list` shows hostnames and header names only.
+- `make proxy-auth-remove` prompts for the hostname and removes its rule.
+
+Use the original HTTPS URL in the sandbox. New requests pick up changes without a restart. A rule allows the exact public hostname on port 443 and replaces that header on **every path**. Subdomains need separate rules. Removing a rule leaves any independent access from `config/domains.txt` intact.
+
+The proxy verifies the upstream certificate and terminates TLS for configured hosts. The sandbox includes trust settings for curl, Git, Python, Node.js and Java. Clients that bypass the proxy, pin certificates or use their own trust stores may fail. Authenticated requests use HTTP/1.1 and redirects must use a single-slash absolute path. Use narrowly scoped tokens for trusted services only. See [SECURITY.md](SECURITY.md).
+
+## Manual installation prerequisites
+
+Skip the manual installation if you used the VirtualBox launcher.
+
+Linux, Docker Engine 28+ rootless, Compose v2, cgroup v2 with systemd, Python 3 with PyYAML, GNU Make, outbound internet for initial image pulls/builds. Rootless installation: https://docs.docker.com/engine/security/rootless/. Run every command below as the dedicated account, never sudo. Set a VM disk size/quota and firewall that denies access to host/LAN services (including public IPs that route back to your LAN). Do not mount host directories or secrets. The setup checks rootless mode, not whether the account or VM is actually dedicated.
+
+## Manual installation
 
 If a missing desktop credential helper blocks anonymous pulls, run `mkdir -m 700 .docker-local` once. Make uses this ignored directory as a separate Docker client configuration while it exists. Your normal login and context remain unchanged.
 
@@ -23,25 +190,78 @@ make approve-images
 make start
 make security-test
 make login
-make remote-start
-make remote-status
-make remote-pair
+make stack-remote-start
+make stack-remote-status
+make stack-remote-pair
 ```
 
-`make resolve-images` pulls the tagged candidates on the host. `make approve-images` requires explicit confirmation and stores the exact registry digests; only these locally available images may be started by the broker. Tags and the selected Codex version are editable by the administrator. The initial base image tags and build dependencies are not fully digest-pinned; review and pin them for a production deployment. Rebuilds can therefore vary. The default Codex version is 0.177.4, matching the previously reported installation, not a claim that it is the latest. If a candidate image or CLI version is unavailable, adjust the catalog or `.env`, then repeat approval/build. Do not approve unknown images blindly.
+`make resolve-images` resolves tags to candidate digests on the host. `make approve-images` requires explicit confirmation and stores the exact registry digests; the catalog broker fetches images only when requested. Tags and the selected Codex version are editable by the administrator. The initial base image tags and build dependencies are not fully digest-pinned; review and pin them for a production deployment. Rebuilds can therefore vary. The default Codex version is 0.177.4, matching the previously reported installation, not a claim that it is the latest. If a candidate image or CLI version is unavailable, adjust the catalog or `.env`, then repeat approval/build. Do not approve unknown images blindly.
 
 ## Connect from ChatGPT
 
 Use a private terminal for login and pairing. Open Remote in the ChatGPT mobile app with the same account and follow the pairing prompts. Select the sandbox and work under `/workspace`. Try asking Codex to clone a public project over HTTPS, start PostgreSQL with `servicectl`, run integration tests and leave a diff for review. No repository write credentials are provided.
 
-Remote mode replaces the idle Codex container with the experimental foreground `codex remote-control --no-daemon` process. The connection goes through the HTTPS proxy. No host ports are published. Enable the rootless Docker user service at boot and user lingering on the VM for unattended reboot recovery. The remote container, proxy and broker use Docker's unless-stopped restart policy. Named volumes preserve login and work. Restarting a container can interrupt active jobs.
+Remote mode replaces the idle Codex container with the foreground `codex app-server --remote-control --listen unix://` process. Pairing uses its local Unix socket. Run `make remote` to upgrade older VMs and retry pairing. The connection goes through the HTTPS proxy. No host ports are published. Enable the rootless Docker user service at boot and user lingering on the VM for unattended reboot recovery. The remote container, proxy and broker use Docker's unless-stopped restart policy. Named volumes preserve login and work. Restarting a container can interrupt active jobs.
 
 - Run `make doctor` after startup. For older installations remove DOCKER_SOCKET from .env and update CODEX_VERSION before rebuilding. Existing home volumes retain their previous configuration.
-- `make remote-status` checks local login and process presence. Confirm connectivity from the app. If pairing fails, check `make remote-help`, account eligibility and proxy policy. Remote container logging is disabled to keep pairing information out of Docker logs.
-- `make remote-stop` recreates the idle container and interrupts running work. Use `make codex` for local sessions. `make logout` also signs out locally. Remove the paired machine from your account when retiring it.
+- `make stack-remote-status` checks local login and control socket connectivity. Confirm connectivity from the app. If pairing fails, check `make stack-remote-help`, account eligibility and proxy policy. Remote container logging is disabled to keep pairing information out of Docker logs.
+- `make stack-remote-stop` recreates the idle container and interrupts running work. Use `make codex` for local sessions. `make logout` also signs out locally. Remove the paired machine from your account when retiring it.
 - `make stop` disables remote startup and brings down the stack. Use Make for lifecycle operations so the local remote-mode marker and derived socket path are respected.
 
 See [SECURITY.md](SECURITY.md) before granting access.
+
+## Switch development tools
+
+Run `make remote` on the host after finishing active tasks. The first upgrade downloads the runtimes and rebuilds the image. Existing workspace and home volumes are retained.
+
+| Tool    | Default  | Other installed version |
+| ------- | -------- | ----------------------- |
+| Java    | 21-local | 17-local                |
+| Maven   | 3.9.9    | 3.8.7-local             |
+| Gradle  | 8.14.3   | 9.2.1                   |
+| Node.js | 22.22.3  | 24.15.0                 |
+| Python  | 3.12     | 3.13                    |
+
+Interactive Bash loads SDKMAN and nvm. In a script, source the managers first. Run the desired switches and your build in the same shell.
+
+```bash
+source /opt/toolchains-init.sh
+sdk use java 17-local
+sdk use maven 3.8.7-local
+sdk use gradle 9.2.1
+nvm use 24.15.0
+source /opt/python313/bin/activate
+```
+
+The installations are read-only. Use `uv venv --python 3.13 .venv` for writable project dependencies. Both supplied Python environments include PyYAML. Tests can execute temporary helpers under the private, size-limited `TMPDIR`. The Docker broker still restricts builds and Compose commands.
+
+Ask Codex to use `$sandbox-toolchains` or read `/workspace/.agents/skills/sandbox-toolchains/SKILL.md`. The launcher preserves an existing skill at that path.
+
+## GitHub CLI
+
+Run `make remote` on the host to upgrade an existing VM. Finish active work first. This rebuilds the sandbox image and preserves the workspace and home volumes.
+
+Inside the sandbox, use `git commit` for local commits and `gh` for GitHub operations. Check the installation without contacting GitHub.
+
+```sh
+gh --version
+gh pr create --help
+```
+
+### Limit GitHub access to selected repositories
+
+1. If you previously used browser login inside Codex, run `gh auth logout --hostname github.com` there and [revoke the GitHub CLI OAuth grant](https://github.com/settings/applications) in your browser. Revocation can also affect your other GitHub CLI sessions.
+2. On the host, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose the resource owner, a short expiration and **Only select repositories**. Grant **Contents** read access for cloning or read and write for pushing. Add **Pull requests** read and write for creating PRs. Leave other optional permissions disabled.
+3. Run `make proxy-auth-github` on the host and paste the token at the hidden prompt. This replaces both exact-host rules for `github.com` (Git HTTPS) and `api.github.com` (API). Repeat to rotate. GitHub enforces repository permissions. The command checks the token format only.
+4. Inside the sandbox, let the CLI use a dummy value. The proxy supplies the real authorization headers.
+
+```sh
+export GH_TOKEN=proxy-placeholder
+gh repo clone OWNER/REPO
+gh pr list --repo OWNER/REPO
+```
+
+Local commits require no GitHub token. The default agent instructions leave pushing and publishing to the operator. Every sandbox process can use the configured permissions. Public repositories remain readable. To withdraw access, revoke the token on GitHub and run `make proxy-auth-remove` once for each hostname.
 
 ## Usage
 
@@ -60,20 +280,19 @@ mvn clean verify
 servicectl stop postgres
 ```
 
-Services: PostgreSQL at postgres:5432 (test/test, database test), Redis at redis:6379, Keycloak at keycloak:8080 (admin/test), WireMock at wiremock:8080. Disposable test credentials only. Service data is disposable and containers expire after four hours. The broker retries cleanup every 30 seconds while running. `make stop` removes broker-managed services before bringing down Compose; workspace/home named volumes persist. Back up or export workspace data deliberately. `docker compose cp` is an administrator operation, not accessible to the agent. `make status`, `make logs`, `make shell`, `make unit-test` are also available. To update the approved catalog, stop the stack, edit catalog.json, resolve and approve again, then start. To update Codex, stop, change CODEX_VERSION in .env, rebuild and start. Review changes first.
+Services: PostgreSQL at postgres:5432 (test/test, database test), Redis at redis:6379, Keycloak at keycloak:8080 (admin/test), WireMock at wiremock:8080. Disposable test credentials only. Service data is disposable and containers expire after four hours. The broker retries cleanup every 30 seconds while running. `make stop` removes broker-managed services before bringing down Compose; workspace/home named volumes persist. Back up or export workspace data deliberately. `docker compose cp` is an administrator operation, not accessible to the agent. `make status`, `make logs`, `make shell`, `make unit-test` are also available. See [custom allowed images](#custom-allowed-images) to manage approved services. To update Codex, stop, change CODEX_VERSION in .env, rebuild and start. Review changes first.
 
 ## Security model and limitations
 
 - Codex is non-root, has no Docker socket, no host mounts, no capabilities, no privilege escalation, read-only root filesystem, bounded CPU/RAM/PIDs. Workspace and home are writable named volumes. Agent code may read/modify its own authentication state, so use a separate account/short-lived credentials where possible. No confidential files should be placed in the sandbox.
-- The broker alone receives the Docker socket. This makes the broker trusted: compromise of it can control the dedicated daemon. It accepts only exact service names and bodyless requests, owns its containers by labels, sets resources and rejects arbitrary Docker parameters. No exposed host ports. PostgreSQL/Redis use read-only roots; Keycloak/WireMock use writable container layers for initialization compatibility. The API has no multi-user authentication; network access to the private control network defines the single trusted session. Never connect another user to it. Do not use for multi-tenant work.
-- Isolated Docker bridge gateway mode removes the host bridge address; the agent has no ordinary internet-facing network. Only the proxy has an uplink. The proxy permits HTTPS CONNECT to configured domains on TCP 443, resolves IPv4 and rejects non-global addresses, connects to the checked address, and does not permit raw HTTP. It does not inspect TLS, prevent exfiltration to permitted destinations, or provide a comprehensive DNS/traffic security guarantee. DNS, proxy bypass behavior, and network isolation require testing on the target engine. Add an independent VM firewall and outbound DNS controls for a stronger boundary. Git over SSH is not enabled; use HTTPS. Maven proxy settings and HTTPS package registries are included. Some registries/auth endpoints may need explicit allowlist changes; edit config/domains.txt and restart proxy, never attach the agent to uplink.
+- The broker alone receives the Docker socket. Its catalog API uses bodyless requests on port 8080. The restricted client API on port 2375 accepts structured requests on the private control network. Anyone in the sandbox can control approved projects. See [security boundaries](SECURITY.md).
+- Isolated Docker bridge gateway mode removes the host bridge address; the agent has no ordinary internet-facing network. Only the proxy has an uplink. The proxy permits HTTPS CONNECT to configured domains on TCP 443, resolves IPv4 and rejects non-global addresses, connects to the checked address, and does not permit raw HTTP. It inspects TLS only for authentication rules. It cannot prevent exfiltration to permitted destinations, or provide a comprehensive DNS/traffic security guarantee. DNS, proxy bypass behavior, and network isolation require testing on the target engine. Add an independent VM firewall and outbound DNS controls for a stronger boundary. Git over SSH is not enabled; use HTTPS. Maven proxy settings and HTTPS package registries are included. Some registries/auth endpoints may need explicit allowlist changes; edit config/domains.txt and restart proxy, never attach the agent to uplink.
 - Resource controls do not impose a storage quota. Set a VM disk quota; persistent volumes and image-created anonymous volumes can grow. Containers can communicate within their shared service network. Rootless Docker shares the host kernel, so use a dedicated VM for hostile code.
 - Native Codex workspace-write sandbox is configured. Nested sandboxing may fail under Docker seccomp or kernel user-namespace restrictions. Do not make the container privileged, expose the host socket or disable seccomp to fix it.
-- Testcontainers cannot use this broker as a Docker API. Use external test dependencies or adapt Quarkus Dev Services. This is deliberate.
 
 ## Validation
 
-`make unit-test` exercises allowlisted domain matching and IP filtering. `make security-test` is an on-host integration smoke test for non-root execution, immutable root filesystem, missing Docker socket, rejected raw broker parameters and unknown services, direct internet denial, proxy allow/deny, container restrictions, DNS aliases and TCP readiness for each service. It does not prove security against all escape methods. Run it before login. Run `make check` for broker and proxy tests, secret checks, shell syntax and both Compose configurations. CI also builds images.
+Run `make check` for static, unit and configuration checks. On the dedicated deployment account, `make security-test` checks the core isolation boundaries without pulling any test service. Use `make service-test` explicitly to exercise all catalog services. `make compose-test` needs operator approval on the first run. `make testcontainers-test` compiles and runs the Java fixture against two isolated Redis containers. These integration commands affect running test workloads.
 
 For remote acceptance, start a harmless timed task writing a file under /workspace, disconnect the phone for over five minutes, then reconnect and verify the result. Restart the proxy and verify a new task works. Reboot the VM and repeat. Finally run `make logout` and confirm remote execution stops. These checks require a live account and a dedicated VM.
 

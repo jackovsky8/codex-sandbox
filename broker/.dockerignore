@@ -1,3 +1,7 @@
 *
 !Dockerfile
 !server.py
+!policy.py
+!approvals.py
+!engine.py
+!gateway.py

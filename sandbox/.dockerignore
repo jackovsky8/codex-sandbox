@@ -4,3 +4,8 @@
 !config.toml
 !settings.xml
 !servicectl
+!project.py
+!toolchains.sh
+!toolchains-init.sh
+!workspace.sh
+!sandbox-toolchains/SKILL.md

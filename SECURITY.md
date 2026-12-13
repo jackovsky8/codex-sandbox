@@ -4,7 +4,9 @@ Use one disposable VM, one dedicated non-sudo account, one rootless Docker daemo
 
 Only the broker receives the Docker socket. Treat broker compromise as control of that daemon. The control network is the authorization boundary. Anyone in the sandbox can manage the approved services and read their logs. Review image provenance and digests before approval. Build dependencies and base tags can change.
 
-The HTTPS proxy allows connections to listed domains. Allowed sites can receive uploaded data, and the proxy cannot inspect encrypted traffic. Keep private hostnames out of the public policy. Repository instructions and prompts cannot enforce access controls.
+The HTTPS proxy tunnels ordinary allowed domains unchanged. For exact authentication rules it decrypts requests, checks TLS SNI and HTTP Host against the CONNECT destination, verifies upstream TLS and replaces one header. Allowed sites can receive uploaded data. Any sandbox process can exercise the token's permissions across the entire hostname. A service that reflects headers can expose the token to the sandbox.
+
+Credentials and host certificates live in private Docker volumes inside the VM. The proxy reads these files. Only the network-disabled enrollment job mounts the CA signing key. Codex receives public trust material read-only. Trust the VM administrator, Docker daemon, proxy and volume backups accordingly. Removing a rule cannot revoke a token at its issuer or cancel requests already sent. Keep private hostnames out of the public policy. Repository instructions and prompts cannot enforce access controls.
 
 ## Account safety
 
@@ -21,3 +23,23 @@ Report vulnerabilities privately through the repository security advisory channe
 ## VM provisioning
 
 Only provision a fresh dedicated guest from administrator-reviewed sources. Keep the operator account, VM disks, seed media and password hashes private. The sandbox account controls its rootless daemon and deployment files. Never execute files from its writable directory as root. Apply independent hypervisor or provider egress rules for local services reachable via public addresses. See [guest instructions](vm/README.md).
+
+## Custom dependency policy
+
+Treat the VM administrator and the dedicated guest account controlling rootless Docker as trusted operators. The catalog API checks a read-only snapshot of approved service definitions and image digests. Policy changes require a fresh approval. A digest identifies image content and does not establish safety. Review upstream provenance and runtime requirements before approval. Custom services share the internal test network. Keep private credentials out of configuration, seed media, logs and service commands. The local YAML and approval snapshots can contain test environment values even when the approval summary hides them.
+
+## Host Remote launcher
+
+Keep the entire `.vm/` directory private. Automated VM creation stores the dedicated SSH key and console recovery password there. Access to these files gives administrative access to the guest. The initial SSH host key comes from the guest's VirtualBox serial channel. Verify the fingerprint through the console for older guests.
+
+The launcher lets vmadmin run the four fixed Remote commands as sandbox through a root-owned helper. Installing it or recovering a failed first boot on an existing VM uses administrator privileges. Review the host checkout before launching. The guest runs builds and service checks as sandbox. Protect login and pairing codes shown in the terminal. The local process check cannot verify account pairing.
+
+## Project Docker API
+
+The broker listens on the private control network. It reconstructs operations from a limited set of Docker API fields and runs Compose from a newly generated configuration. The Codex CLI wrapper and project files are untrusted. Only the broker mounts the daemon socket. Never publish its control ports. The broker joins project networks for TCP forwarding. The client API and mapped ports bind to its control address.
+
+This is one administrative trust domain. A project name or a Testcontainers session label helps avoid collisions and does not authenticate a user. All code running in Codex can request, inspect, stop and read output from authorized services. Projects can leave data in named volumes. Use different VMs across trust boundaries.
+
+Treat approval as permission to run code, including shell commands, health checks, build instructions and scripts. Review input files against snapshot hashes. Do not use production credentials. Summaries redact environment values and some sensitive arguments but arbitrary commands, paths and logs may contain secrets. The private decisions volume contains complete inputs, including snapshots and environment values. Deleting a policy removes its authorization. It does not securely erase volumes, build caches or journal pages.
+
+Builds run on the dedicated rootless daemon with networking disabled for build commands. Image resolution and pulls still use daemon networking. Only a single offline stage is supported. Input snapshots include all submitted files regardless of .dockerignore. Limits on active containers, port mappings and pending requests do not replace VM disk quotas. Monitor persistent data and use a disposable VM.

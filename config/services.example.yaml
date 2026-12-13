@@ -1,0 +1,7 @@
+services:
+  cache-test:
+    image: docker.io/library/redis:7-bookworm
+    port: 6379
+    memory: 256m
+    user: '999:999'
+    command: [redis-server, '--save', '', '--appendonly', 'no']

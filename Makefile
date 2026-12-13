@@ -9,14 +9,18 @@ override export DOCKER_SOCKET := $(if $(XDG_RUNTIME_DIR),$(XDG_RUNTIME_DIR),/run
 export COMPOSE_FILE := compose.yaml$(if $(wildcard .remote-enabled),:compose.remote.yaml)
 override export DOCKER_HOST := unix://$(DOCKER_SOCKET)
 unexport DOCKER_CONTEXT
+export SERVICE_HOSTS := $(shell python3 -c 'import json,re; d=json.load(open("config/approved.json")); print(",".join(k for k in d.get("services",d) if re.fullmatch("[a-z][a-z0-9-]*", k)))' 2>/dev/null)
+export JAVA_SERVICE_HOSTS = $(subst $(comma),|,$(SERVICE_HOSTS))
+comma := ,
 FORMAT_DOCKER_HOST ?= $(DOCKER_HOST)
 
+.PHONY: remote remote-status remote-stop remote-pair remote-start remote-help
 .PHONY: help \
-        setup resolve-images approve-images build \
+        setup resolve-images approve-images build images image-add image-update image-remove image-approve apply-images \
         start restore stop status shell logs \
         login logout codex \
-        remote-help remote-start remote-stop remote-status remote-pair \
-        vm-create vm-start vm-stop vm-status vm-console vm-destroy vm-bootstrap vm-doctor vm-security-test vm-check \
+        stack-remote-help stack-remote-start stack-remote-stop stack-remote-status stack-remote-pair \
+        vm-create vm-start vm-stop vm-status vm-console vm-destroy vm-ssh vm-paste cloud-init vm-bootstrap vm-doctor vm-security-test vm-check \
         format format-check format-build lint \
         doctor unit-test secret-scan security-test check
 
@@ -30,34 +34,45 @@ help: ## List available commands
 setup: ## Check rootless Docker and prepare local settings
 	bash scripts/setup.sh
 
-resolve-images: setup ## Pull dependency candidates and record digests
-	python3 scripts/resolve.py
+resolve-images: setup ## Resolve all configured tags into a pending snapshot
+	python3 scripts/images.py resolve-images
 
-approve-images: ## Review and approve dependency digests
-	@test -f config/candidates.json
-	@cat config/candidates.json
-	@read -r -p 'Approve these exact digests? Type APPROVE: ' answer; test "$$answer" = APPROVE
-	cp config/candidates.json config/approved.json
+images: ## Display approved and pending service policies
+	python3 scripts/images.py images
+
+image-add: setup ## Stage a new local service interactively
+	python3 scripts/images.py image-add
+
+image-update image-remove: setup ## Stage an edit or removal with NAME=service
+	@test -n "$$NAME"
+	python3 scripts/images.py $@ "$$NAME"
+
+approve-images image-approve: setup ## Confirm and activate pending definitions and digests
+	python3 scripts/images.py image-approve
+
+apply-images: ## Reload approved policies and proxy exclusions
+	docker compose up -d --no-build --no-deps --force-recreate broker codex
 
 build: setup ## Build the sandbox images
-	test -f config/approved.json
+	python3 scripts/images.py prepare
 	docker compose build
 
 # -- Sandbox lifecycle
 
 start: setup ## Build and start the sandbox
-	test -f config/approved.json
+	python3 scripts/images.py prepare
 	docker compose up -d --build
 	@if [[ -f /etc/codex-sandbox/managed ]]; then touch .vm-enabled; fi
 
 restore: setup ## Restore from existing images without pulling
-	test -f config/approved.json
+	python3 scripts/images.py prepare
 	docker compose up -d --no-build --pull never
 
 stop: ## Stop the stack and disposable services
 	@rm -f .vm-enabled
 	docker compose stop codex broker
-	@ids=$$(docker ps -aq --filter label=local.codex-sandbox.managed --filter "name=^/codex-sandbox-dep-(postgres|redis|wiremock|keycloak)$$"); if [[ -n "$$ids" ]]; then docker rm -fv $$ids; fi
+	@ids=$$(docker ps -aq --filter label=local.sandbox.request); if [[ -n "$$ids" ]]; then docker rm -fv $$ids; fi
+	@ids=$$(docker ps -aq --filter label=local.codex-sandbox.managed --filter "name=^/codex-sandbox-dep-[a-z][a-z0-9-]*$$"); if [[ -n "$$ids" ]]; then docker rm -fv $$ids; fi
 	docker compose down
 	@rm -f .remote-enabled
 
@@ -76,40 +91,70 @@ logs: ## Show broker and proxy logs
 login: ## Sign in using device authentication
 	docker compose exec codex codex login --device-auth
 
-logout: remote-stop ## Disable remote access and sign out
+logout: stack-remote-stop ## Disable remote access and sign out
 	docker compose exec codex codex logout
 
 codex: ## Open the local Codex CLI
 	docker compose exec codex codex
 
-# -- Remote control
+# -- ChatGPT Remote on VirtualBox
 
-remote-help: ## Show the installed remote CLI options
+remote remote-status remote-pair remote-stop: ## Launch, inspect, pair or stop ChatGPT Remote
+	@bash vm/virtualbox/manage.sh $@
+
+# -- Direct container control
+
+remote-help: stack-remote-help
+remote-start: stack-remote-start
+
+stack-remote-help: ## Show the installed remote CLI options
 	docker compose exec codex codex remote-control --help
 
-remote-start: setup ## Enable remote control
+stack-remote-start: setup ## Enable remote control
 	docker compose exec -T codex codex login status
-	docker compose exec -T codex codex remote-control --help | grep -q -- --no-daemon
+	docker compose exec -T codex codex app-server --help | grep -q -- --listen
 	docker compose -f compose.yaml -f compose.remote.yaml up -d --no-build codex
 	@touch .remote-enabled
 
-remote-stop: setup ## Return to the idle local container
+stack-remote-stop: setup ## Return to the idle local container
 	docker compose -f compose.yaml up -d --no-build --force-recreate --no-deps codex
 	@rm -f .remote-enabled
 
-remote-status: ## Check remote process and login
+stack-remote-status: ## Check remote control socket and login
 	@test -f .remote-enabled || { echo 'Remote disabled'; exit 1; }
 	docker compose ps codex
 	docker compose exec -T codex codex login status
-	docker compose exec -T codex bash -c 'for f in /proc/[0-9]*/cmdline; do [[ $$f == /proc/1/* ]] && continue; grep -azqx remote-control "$$f" 2>/dev/null && exit 0; done; exit 1'
+	docker compose exec -T codex python3 -c 'import socket, pathlib; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(str(pathlib.Path.home()/".codex/app-server-control/app-server-control.sock")); s.close()'
 
-remote-pair: remote-status ## Display a short-lived pairing code
-	docker compose exec codex codex remote-control pair
+stack-remote-pair: stack-remote-status ## Display a short-lived pairing code
+	bash scripts/pair.sh
+
+# -- Private HTTPS authentication
+
+.PHONY: proxy-auth-github proxy-auth-add proxy-auth-list proxy-auth-remove
+proxy-auth-github proxy-auth-add proxy-auth-list proxy-auth-remove: ## Manage exact-host HTTPS credentials inside the VM
+	@bash vm/virtualbox/manage.sh $@
+
+# -- Administrator decisions
+
+.PHONY: approvals approval-show approve reject policies revoke audit service-test compose-test testcontainers-test
+approvals approval-show approve reject policies revoke audit: ## Review VM requests and policies
+	@bash vm/virtualbox/manage.sh $@
 
 # -- VM management
 
 vm-create vm-start vm-stop vm-status vm-console vm-destroy: ## Manage the local VirtualBox guest
 	bash vm/virtualbox/manage.sh $(@:vm-%=%)
+
+vm-ssh: ## Connect to vmadmin over the configured loopback SSH port
+	bash vm/virtualbox/manage.sh ssh
+
+vm-paste: ## Type one line into the running guest console
+	bash vm/virtualbox/manage.sh paste
+
+cloud-init: ## Render private NoCloud user-data and meta-data without VirtualBox
+	@umask 077; mkdir -p .vm/cloud-init
+	python3 vm/seed.py .vm/cloud-init
 
 vm-bootstrap: ## Provision a fresh Ubuntu guest as root
 	bash vm/bootstrap.sh
@@ -141,13 +186,20 @@ doctor: setup ## Check running sandbox prerequisites
 	docker compose config -q
 	@test -f config/approved.json
 	docker compose exec -T codex codex --version
-	docker compose exec -T codex servicectl list
+	docker compose exec -T codex servicectl list >/dev/null
+	@echo "Service catalog reachable (no services started by this check)."
 
 unit-test: ## Run the Python tests
 	python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 secret-scan: ## Scan publishable files for secrets
 	python3 scripts/scan.py
+
+service-test: ## Start and check each catalog dependency explicitly
+	bash tests/services.sh
+
+compose-test testcontainers-test: ## Exercise project clients in the running sandbox
+	bash tests/integration.sh $@
 
 security-test: ## Exercise the running sandbox boundaries
 	bash tests/security.sh

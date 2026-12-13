@@ -1,3 +1,6 @@
 *
 !Dockerfile
 !server.py
+!rules.py
+!admin.py
+!https.py

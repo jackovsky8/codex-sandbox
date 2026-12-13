@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -8,10 +9,172 @@ import tarfile
 import tempfile
 import unittest
 
-from vm import seed
+from unittest.mock import patch
+
+import yaml
+
+from vm import first_boot, seed
+from vm.virtualbox import paste
 
 
 class GuestTests(unittest.TestCase):
+    def setUp(self):
+        # Developer overrides must not trigger registry calls during offline tests.
+        base = first_boot.catalog.defaults()
+        snapshot = first_boot.catalog.snapshot(
+            base,
+            {
+                name: ref
+                for name, ref in json.loads(first_boot.LOCK.read_text()).items()
+                if name in base
+            },
+        )
+        fixed = patch.object(first_boot, "locked_policy", return_value=snapshot)
+        fixed.start()
+        self.addCleanup(fixed.stop)
+
+    def test_sandbox_login(self):
+        files = yaml.safe_load(seed.render("!"))["write_files"]
+        script = next(f["content"] for f in files if f["path"].endswith("/codex-sandbox.sh"))
+        mocks = """
+id() { echo "$LOGIN_USER"; }
+cloud-init() { echo "cloud-init $*"; return "$RESULT"; }
+sudo() { echo "sudo $*"; }
+"""
+        with tempfile.TemporaryDirectory() as home:
+
+            def login(user="vmadmin", status=0, flags="-ic"):
+                return subprocess.run(
+                    ["bash", "--noprofile", "--norc", flags, mocks + script],
+                    env={"HOME": home, "LOGIN_USER": user, "RESULT": str(status)},
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+
+            self.assertIn("cloud-init status --wait --long\nsudo sandbox shell", login())
+            self.assertNotIn("sudo sandbox shell", login(status=1))
+            self.assertEqual(login(user="sandbox"), "")
+            self.assertEqual(login(flags="-c"), "")
+            pathlib.Path(home, ".skip-sandbox").touch()
+            self.assertEqual(login(), "")
+
+    def test_pinned_cloud_config(self):
+        _, images, digest = first_boot.read_lock()
+        rendered = seed.render("!", approval=digest)
+        self.assertIn(f"VM_IMAGE_APPROVAL={digest}", rendered)
+        self.assertNotIn("@IMAGE_APPROVAL@", rendered)
+        self.assertTrue({"postgres", "redis", "keycloak", "wiremock"} <= set(images))
+
+    @patch("vm.first_boot.subprocess.run")
+    def test_first_boot(self, run):
+        raw, images, digest = first_boot.read_lock()
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "config").mkdir()
+            with (
+                patch.object(first_boot, "ROOT", root),
+                patch.object(first_boot, "read_lock", return_value=(raw, images, digest)),
+            ):
+                with self.assertRaises(SystemExit):
+                    first_boot.start("wrong")
+                run.assert_not_called()
+                first_boot.start(digest)
+                commands = [c.args[0] for c in run.call_args_list]
+                self.assertFalse(any(c[:2] == ("docker", "pull") for c in commands))
+                restore = commands.index(("make", "restore"))
+                self.assertEqual(commands[restore + 1], ("make", "doctor"))
+                self.assertEqual(commands[-2:], [("make", "vm-security-test"), ("make", "doctor")])
+                self.assertTrue((root / ".vm-enabled").exists())
+                self.assertEqual((root / "config/approved.json").read_bytes(), raw)
+
+    @patch("vm.first_boot.subprocess.run")
+    def test_failed_checks_stop_stack(self, run):
+        def simulate(cmd, **kwargs):
+            if cmd == ("make", "vm-security-test"):
+                raise subprocess.CalledProcessError(1, cmd)
+
+        run.side_effect = simulate
+        lock = first_boot.read_lock()
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "config").mkdir()
+            with (
+                patch.object(first_boot, "ROOT", root),
+                patch.object(first_boot, "read_lock", return_value=lock),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    first_boot.start(lock[2])
+                self.assertEqual(run.call_args.args[0], ("make", "stop"))
+                self.assertFalse((root / ".vm-enabled").exists())
+                (root / "config/approved.json").write_text("{}")
+                with self.assertRaises(SystemExit):
+                    first_boot.start(lock[2])
+
+    def test_ssh_opt_in(self):
+        default = seed.render("!")
+        self.assertNotIn("ssh_authorized_keys", default)
+        self.assertNotIn("ssh-source", default)
+        with tempfile.TemporaryDirectory() as work:
+            identity = pathlib.Path(work) / "identity"
+            subprocess.run(
+                [
+                    "ssh-keygen",
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    "private-comment",
+                    "-f",
+                    str(identity),
+                ],
+                check=True,
+            )
+            public = identity.with_suffix(".pub")
+            key = seed.public_key(public)
+            rendered = seed.render("!", ssh_key=key)
+            self.assertIn("ssh_authorized_keys:", rendered)
+            self.assertIn(key, rendered)
+            self.assertNotIn("private-comment", rendered)
+            self.assertNotIn("PRIVATE KEY", rendered)
+            self.assertIn("10.0.2.2/32", rendered)
+            self.assertIn("ssh_pwauth: false", rendered)
+            with self.assertRaises(ValueError):
+                seed.public_key(identity)
+            for invalid in ("ssh-ed25519 invalid", key + "\n" + key, "command=run " + key):
+                public.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    seed.public_key(public)
+
+    def test_keyboard_selection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            defaults = pathlib.Path(folder) / "keyboard"
+            self.assertEqual(seed.keyboard_layout("auto", defaults), "us")
+            defaults.write_text('XKBLAYOUT="at"\n')
+            layout = seed.keyboard_layout("auto", defaults)
+            self.assertEqual(layout, "at")
+            self.assertIn("layout: at", seed.render("!", layout))
+            self.assertEqual(seed.keyboard_layout("de", defaults), "de")
+            with self.assertRaises(SystemExit):
+                seed.keyboard_layout("invalid", defaults)
+
+    @patch("vm.virtualbox.paste.subprocess.run")
+    def test_console_paste(self, run):
+        for text in ("abc\nreboot", "tab\t", "a" * 513):
+            with self.assertRaises(ValueError):
+                paste.send("test", "us", text)
+        run.assert_not_called()
+        paste.send("test", "at", "@")
+        self.assertEqual(run.call_args.args[0][4:], ["e0", "38", "10", "90", "e0", "b8"])
+        self.assertEqual(paste.keys("us")["@"], [42, 3, 131, 170])
+        self.assertEqual(paste.keys("at")["z"], paste.keys("us")["y"])
+        for layout in ("us", "at", "de"):
+            for codes in paste.keys(layout).values():
+                self.assertNotIn(0x1C, codes)
+
     def test_incomplete_vm_state(self):
         if not os.geteuid():
             self.skipTest("VirtualBox management requires a non-root account")
@@ -48,7 +211,7 @@ class GuestTests(unittest.TestCase):
             self.assertTrue(
                 {
                     "vm/bootstrap.sh",
-                    "config/catalog.json",
+                    "config/services.yaml",
                     "sandbox/Dockerfile",
                     "vm/modules/firewall.sh",
                     ".env.example",
@@ -75,7 +238,7 @@ class GuestTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cloud-init"), "cloud-init unavailable")
     def test_cloud_schema(self):
         with tempfile.NamedTemporaryFile("w") as f:
-            f.write(seed.render("!"))
+            f.write(seed.render("!", approval=first_boot.read_lock()[2]))
             f.flush()
             subprocess.run(["cloud-init", "schema", "-c", f.name], check=True)
 

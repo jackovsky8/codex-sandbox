@@ -10,6 +10,7 @@ with patch.dict(
 
 
 class BrokerTests(unittest.TestCase):
+    @patch.dict(server.POLICIES, {"postgres": {}})
     def test_request_policy(self):
         cases = [
             ("GET /services", "", 200),

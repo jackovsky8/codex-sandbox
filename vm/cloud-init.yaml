@@ -1,4 +1,7 @@
 #cloud-config
+keyboard:
+  layout: us
+  model: pc105
 users:
   - name: vmadmin
     groups: [sudo]
@@ -16,9 +19,29 @@ write_files:
     permissions: '0600'
     encoding: b64
     content: '@PAYLOAD@'
+  - path: /etc/profile.d/codex-sandbox.sh
+    permissions: '0644'
+    content: |
+      case $- in
+          *i*)
+              if [ "$(id -un)" = vmadmin ] && [ ! -e "$HOME/.skip-sandbox" ]; then
+                  echo 'Waiting for cloud-init. Enter your sudo password when prompted. Type exit inside the sandbox to return to vmadmin.'
+                  if cloud-init status --wait --long; then
+                      sudo sandbox shell || echo 'Sandbox unavailable. Check sudo sandbox status.'
+                  else
+                      echo 'Check sudo tail -n 80 /var/log/cloud-init-output.log before retrying.'
+                  fi
+              fi
+              ;;
+      esac
 runcmd:
   - [
       bash,
       -ec,
-      'mkdir -p /root/provision && tar xzf /root/sandbox.tar.gz -C /root/provision && bash /root/provision/vm/bootstrap.sh',
+      'if command -v setupcon >/dev/null; then setupcon --keyboard-only --force --save; fi',
+    ]
+  - [
+      bash,
+      -ec,
+      'mkdir -p /root/provision && tar xzf /root/sandbox.tar.gz -C /root/provision && VM_IMAGE_APPROVAL=@IMAGE_APPROVAL@ bash /root/provision/vm/bootstrap.sh',
     ]

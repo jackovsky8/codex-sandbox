@@ -1,8 +1,19 @@
 import ipaddress, re, select, socket, socketserver, threading
 from http.server import BaseHTTPRequestHandler
 
-with open("/config/domains.txt") as f:
-    DOMAINS = [x.strip().lower() for x in f if x.strip() and not x.startswith("#")]
+if __package__:
+    from . import https, rules
+else:
+    import https, rules
+
+DOMAINS = []
+
+
+def resolve(host):
+    addresses = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+    return addresses if addresses and all(public(a[4][0]) for a in addresses) else []
+
+
 LIMIT = threading.BoundedSemaphore(32)
 
 
@@ -23,16 +34,29 @@ class Handler(BaseHTTPRequestHandler):
         self.request.settimeout(15)
         super().setup()
 
+    def established(self):
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+
     def do_CONNECT(self):
         match = re.fullmatch(r"([a-zA-Z0-9.-]+):443", self.path)
-        if not match or not allowed(match[1].lower()):
+        if not match or self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length"):
+            return self.send_error(403)
+        try:
+            host = rules.hostname(match[1])
+            authenticate = rules.load(host) is not None
+        except (ValueError, TypeError, KeyError, OSError):
+            return self.send_error(403)
+        if not authenticate and not allowed(host):
             return self.send_error(403)
         if not LIMIT.acquire(False):
             return self.send_error(503)
         peer = None
         try:
-            addresses = socket.getaddrinfo(match[1], 443, socket.AF_INET, socket.SOCK_STREAM)
-            if not addresses or any(not public(a[4][0]) for a in addresses):
+            addresses = resolve(host)
+            if not addresses:
                 return self.send_error(403)
             for a in addresses:
                 try:
@@ -46,9 +70,14 @@ class Handler(BaseHTTPRequestHandler):
                     peer = None
             if peer is None:
                 return self.send_error(502)
-            self.send_response(200, "Connection established")
-            self.end_headers()
-            self.wfile.flush()
+            if authenticate:
+                try:
+                    https.intercept(self, peer, host)
+                except Exception:
+                    # No headers, TLS details or payloads in logs or errors.
+                    self.close_connection = True
+                return
+            self.established()
             self.connection.settimeout(30)
             peer.settimeout(30)
             while True:
@@ -77,4 +106,6 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 if __name__ == "__main__":
+    with open("/config/domains.txt") as f:
+        DOMAINS = [x.strip().lower() for x in f if x.strip() and not x.startswith("#")]
     Server(("0.0.0.0", 3128), Handler).serve_forever()

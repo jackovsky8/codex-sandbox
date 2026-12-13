@@ -8,6 +8,12 @@ if [[ -f vm/config.env ]]; then source vm/config.env; fi
 [[ $VM_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
 for n in "$VM_CPUS" "$VM_MEMORY_MB" "$VM_DISK_GB"; do [[ $n =~ ^[1-9][0-9]{0,5}$ ]]; done
 ((VM_CPUS >= 2 && VM_MEMORY_MB >= 8192 && VM_DISK_GB >= 40))
+if [[ -n $VM_SSH_PUBLIC_KEY || $1 == *remote* || $1 == ssh ]]; then
+    [[ $VM_SSH_PORT =~ ^[1-9][0-9]{3,4}$ ]] && ((VM_SSH_PORT >= 1024 && VM_SSH_PORT <= 65535)) || {
+        echo 'VM_SSH_PORT must be 1024–65535' >&2
+        exit 1
+    }
+fi
 state="$root/.vm/$VM_NAME"
 [[ ! -L $root/.vm && ! -L $state ]] || {
     echo 'VM storage cannot be a symlink'
@@ -18,6 +24,25 @@ vbox() { VBoxManage "$@"; }
     echo 'Run VirtualBox as your desktop user.' >&2
     exit 1
 }
+automatic=false
+case "$1" in
+remote | remote-status | remote-stop | remote-pair | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+    command -v ssh >/dev/null
+    command -v ssh-keygen >/dev/null
+    if [[ $1 == remote && ! -e $state ]]; then
+        bash "$root/vm/virtualbox/manage.sh" create-remote
+    fi
+    if [[ -f $state/launcher-key.pub ]]; then VM_SSH_PUBLIC_KEY="$state/launcher-key.pub"; fi
+    ;;
+create-remote)
+    automatic=true
+    set -- create
+    VM_SSH_PUBLIC_KEY=generated
+    ;;
+ssh)
+    if [[ -f $state/launcher-key.pub ]]; then VM_SSH_PUBLIC_KEY="$state/launcher-key.pub"; fi
+    ;;
+esac
 # Older versions created an empty directory before prompting for a password.
 if [[ ! -e $state/machine-id && ! -L $state/machine-id ]]; then
     case "$1" in
@@ -53,7 +78,13 @@ if [[ $1 == create ]]; then
     mkdir -p "$root/.vm"
     staging=$(mktemp -d "$root/.vm/.$VM_NAME.XXXXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    python3 "$root/vm/seed.py" "$staging"
+    mode=()
+    if $automatic; then
+        ssh-keygen -q -t ed25519 -N '' -C codex-launcher -f "$staging/launcher-key"
+        VM_SSH_PUBLIC_KEY="$staging/launcher-key.pub"
+        mode=(--remote)
+    fi
+    VM_SSH_PUBLIC_KEY="$VM_SSH_PUBLIC_KEY" VM_KEYBOARD_LAYOUT="$VM_KEYBOARD_LAYOUT" python3 "$root/vm/seed.py" "$staging" "${mode[@]}"
     cd "$staging"
     genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data
     base=https://cloud-images.ubuntu.com/releases/resolute/release
@@ -77,11 +108,24 @@ if [[ $1 == create ]]; then
         --ioapic on --rtc-use-utc on --boot1 disk --boot2 none --boot3 none --boot4 none \
         --usb-ohci off --usb-ehci off --usb-xhci off --clipboard-mode disabled \
         --drag-and-drop disabled --graphicscontroller vmsvga --vram 32
+    if [[ -n $VM_SSH_PUBLIC_KEY ]]; then
+        vbox modifyvm "$id" --natpf1 "sandbox-ssh,tcp,127.0.0.1,$VM_SSH_PORT,,22"
+        printf '%s\n' "$VM_SSH_PORT" >ssh-port
+    fi
     vbox storagectl "$id" --name SATA --add sata --controller IntelAhci
     vbox storageattach "$id" --storagectl SATA --port 0 --type hdd --medium "$state/disk.vdi"
     vbox storageattach "$id" --storagectl SATA --port 1 --type dvddrive --medium "$state/seed.iso"
+    if $automatic; then
+        vbox modifyvm "$id" --uart2 0x2F8 3 --uartmode2 file "$state/host-key.serial"
+        vbox startvm "$id" --type headless
+        exit 0
+    fi
     vbox startvm "$id" --type separate
-    exit
+    echo 'Log in as vmadmin. The shell waits for cloud-init, then prompts for your sudo password to enter the sandbox.'
+    if [[ -n $VM_SSH_PUBLIC_KEY ]]; then
+        echo "After cloud-init finishes, run make vm-ssh on the host (127.0.0.1:$VM_SSH_PORT)."
+    fi
+    exit 0
 fi
 id=$(cat "$state/machine-id")
 [[ $id =~ ^[a-f0-9-]{36}$ ]]
@@ -92,6 +136,56 @@ id=$(cat "$state/machine-id")
 info=$(vbox showvminfo "$id" --machinereadable)
 grep -Fxq "name=\"$VM_NAME\"" <<<"$info"
 case "$1" in
+ssh | remote | remote-status | remote-stop | remote-pair | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+    [[ -f $state/ssh-port && -n $VM_SSH_PUBLIC_KEY ]] || {
+        echo 'SSH requires a VM created with VM_SSH_PUBLIC_KEY configured in vm/config.env.' >&2
+        exit 1
+    }
+    port=$(<"$state/ssh-port")
+    [[ $port == "$VM_SSH_PORT" ]] && grep -Fq "sandbox-ssh,tcp,127.0.0.1,$port,,22" <<<"$info" || {
+        echo 'Configured SSH port does not match the VM loopback rule.' >&2
+        exit 1
+    }
+    case "$1" in
+    approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+        arg=''
+        case "$1" in
+        approval-show | approve | reject) arg=${REQUEST:-} ;;
+        revoke) arg=${POLICY:-} ;;
+        esac
+        if [[ $1 != approvals && $1 != policies && $1 != audit && $1 != proxy-auth-* ]]; then
+            [[ $arg =~ ^[0-9a-f]{12,64}$ ]] || {
+                echo 'Supply REQUEST=id or POLICY=id for revoke' >&2
+                exit 1
+            }
+        fi
+        exec ssh -tt -F /dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$state/known_hosts" \
+            -o ForwardAgent=no -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o HostKeyAlgorithms=ssh-ed25519 \
+            -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1 "sudo -k /usr/local/bin/sandbox $1 $arg"
+        ;;
+    esac
+    if [[ $1 != ssh ]]; then
+        source "$root/vm/virtualbox/remote.sh"
+        exit 0
+    fi
+    grep -Fxq 'VMState="running"' <<<"$info" || {
+        echo 'Start the VM first.' >&2
+        exit 1
+    }
+    exec ssh -F /dev/null -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
+        -o ForwardAgent=no -o ClearAllForwardings=yes -o StrictHostKeyChecking=ask \
+        -o UserKnownHostsFile="$state/known_hosts" -o HostKeyAlgorithms=ssh-ed25519 \
+        -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1
+    ;;
+paste)
+    grep -Fxq 'VMState="running"' <<<"$info" || {
+        echo 'Start the VM first.' >&2
+        exit 1
+    }
+    layout=us
+    if [[ -f $state/keyboard-layout ]]; then layout=$(<"$state/keyboard-layout"); fi
+    python3 vm/virtualbox/paste.py "$id" "${VM_PASTE_LAYOUT:-$layout}"
+    ;;
 start) vbox startvm "$id" --type headless ;;
 stop) vbox controlvm "$id" acpipowerbutton ;;
 status) grep -E '^(name|VMState|memory|cpus)=' <<<"$info" ;;

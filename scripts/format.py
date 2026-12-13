@@ -58,7 +58,11 @@ def kind(path):
         return None
     if name.startswith(("credentials", ".vbox")) or ".local." in name or ".vbox" in name:
         return None
-    if name in TEXT or name.endswith(".example.env") or path.suffix in {".txt", ".service"}:
+    if (
+        name in TEXT
+        or name.endswith(".example.env")
+        or path.suffix in {".txt", ".service", ".java"}
+    ):
         return "text"
     if name.startswith(".env") or path.suffix == ".env":
         return None

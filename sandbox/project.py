@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Use the real Compose parser. Send a self-contained request, never host paths."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.request
+import urllib.error
+
+CLI = "/usr/local/lib/docker-real"
+ROOT = Path("/workspace")
+
+
+def snapshot(path):
+    path = Path(os.path.abspath(path))
+    if not path.is_relative_to(ROOT) or path.resolve(strict=True) != path:
+        sys.exit("Snapshots require regular workspace paths without symlinks")
+    files = {}
+    size = 0
+    directory = path.is_dir()
+    for file in sorted(path.rglob("*")) if directory else [path]:
+        if file.is_symlink():
+            sys.exit("Snapshot symlink refused")
+        if file.is_dir():
+            continue
+        name = str(file.relative_to(path)) if directory else file.name
+        if (
+            not file.is_file()
+            or file.name.startswith(".env")
+            or set(Path(name).parts) & {".ssh", ".git", ".aws", ".codex"}
+        ):
+            sys.exit("Use a clean project snapshot without private files")
+        size += file.stat().st_size
+        if size > 5 * 1024**2:
+            sys.exit("Snapshot exceeds 5 MiB")
+        files[name] = base64.b64encode(file.read_bytes()).decode()
+    return {"files": files, "directory": directory}
+
+
+def probe(model, args):
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="docker compose run", allow_abbrev=False)
+    parser.add_argument("--rm", action="store_true", required=True)
+    parser.add_argument("--no-deps", action="store_true", required=True)
+    parser.add_argument("--volume", "-v", required=True)
+    parser.add_argument("--entrypoint", required=True)
+    parser.add_argument("service")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    opts = parser.parse_args(args)
+    if opts.entrypoint != "php" or opts.command[:1] != ["-n"]:
+        sys.exit("Only php -n script probes are supported")
+    service = model["services"].get(opts.service, {})
+    mount = opts.volume.split(":")
+    if len(mount) != 3 or mount[2] != "ro" or "image" not in service or "build" in service:
+        sys.exit("Requires one read-only source directory and a prebuilt image")
+    root = Path(os.path.abspath(mount[0]))
+    if not root.is_relative_to(ROOT) or root.resolve(strict=True) != root or not root.is_dir():
+        sys.exit("Use a workspace directory without symlinks")
+    # Transfer only script sources. Never upload an entire working tree.
+    files = {}
+    size = 0
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = [
+            d
+            for d in dirs
+            if not d.startswith(".") and d not in ("vendor", "node_modules", "target", "build")
+        ]
+        for name in names:
+            if name.startswith(".") or not name.endswith(".php"):
+                continue
+            path = Path(directory) / name
+            if not path.is_file() or path.is_symlink():
+                sys.exit("Unsafe script path")
+            size += path.stat().st_size
+            if size > 5 * 1024**2:
+                sys.exit("Script snapshot exceeds 5 MiB")
+            files[str(path.relative_to(root))] = base64.b64encode(path.read_bytes()).decode()
+    return {
+        "service": opts.service,
+        "image": service["image"],
+        "entrypoint": opts.entrypoint,
+        "command": opts.command,
+        "target": mount[1],
+        "snapshot": {"files": files, "directory": True},
+    }
+
+
+def main(args):
+    if not args or args[0] != "compose":
+        os.execv(CLI, [CLI, *args])
+    flags = []
+    args = args[1:]
+    while len(args) >= 2 and args[0] in (
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--profile",
+        "--env-file",
+        "--project-directory",
+    ):
+        flags += args[:2]
+        args = args[2:]
+    if args and args[0] in ("config", "version", "--help"):
+        os.execv(CLI, [CLI, "compose", *flags, *args])
+    if not args or args[0] not in ("up", "start", "stop", "restart", "down", "ps", "logs", "run"):
+        sys.exit("Supported: compose [options] up -d/start/stop/restart/down/ps/logs/run")
+    op = args.pop(0)
+    if op == "up" and args and args[0] in ("-d", "--detach"):
+        args.pop(0)
+    model = json.loads(
+        subprocess.check_output([CLI, "compose", *flags, "config", "--format", "json"])
+    )
+    if op == "up":
+        for service in model["services"].values():
+            if "build" in service:
+                build = service["build"]
+                build["snapshot"] = snapshot(build.pop("context"))
+            for vol in service.get("volumes", []):
+                if vol["type"] == "bind":
+                    if not vol.get("read_only"):
+                        sys.exit("Writable bind mounts are forbidden")
+                    vol["snapshot"] = snapshot(vol.pop("source"))
+    data = {"action": op, "project": model["name"], "targets": args}
+    if op == "up":
+        data["model"] = model
+    if op == "run":
+        data = {"action": op, "project": model["name"], "probe": probe(model, args)}
+    req = urllib.request.Request(
+        "http://broker:2375/projects",
+        data=json.dumps(data).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3600) as response:
+            print(json.load(response)["message"])
+    except urllib.error.HTTPError as error:
+        sys.exit(json.load(error)["message"])
+    except KeyError as error:
+        print(f"Unexpected error: {error}")
+        print("Response:", response.read().decode())
+        sys.exit("Invalid broker response")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
