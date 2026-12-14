@@ -54,7 +54,9 @@ class WorkspaceTests(unittest.TestCase):
         ws.configure()
         self.assertEqual(cfg.read_text(), before)
         parsed = tomllib.loads(before)
-        self.assertEqual(parsed["sandbox_workspace_write"]["writable_roots"], ["/workspace"])
+        self.assertEqual(
+            parsed["sandbox_workspace_write"]["writable_roots"], ws.cache_roots(self.cfg.parent)
+        )
         self.assertEqual(parsed["other"]["key"], 42)
         self.assertEqual(parsed["sandbox_mode"], "workspace-write")
         agents = self.cfg / "AGENTS.md"

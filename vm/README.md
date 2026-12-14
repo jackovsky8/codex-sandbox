@@ -177,3 +177,9 @@ The VirtualBox setup is complete. For older VMs, host prerequisites, or other hy
 ## HTTPS credentials
 
 Use the [host commands](../README.md#authenticate-to-an-https-site) after provisioning. They use the VM administrator SSH connection and sudo. Rules persist in VM volumes across restarts. Destroying the VM discards them.
+
+### Startup recovery
+
+Run `make vm-diagnose` on the host for a read-only summary of service states, the configured Bubblewrap profile and stale broker networks. Use `make remote` to install the update and recover an enabled VM. An intentionally stopped VM requires `sudo sandbox start` in the guest first.
+
+Restore and launch share a lock. If Docker reports a missing Testcontainers or Compose network on the stopped sandbox broker, startup verifies the network ID and recreates only that broker with its existing decisions volume. Ordinary restoration uses local images. A failed repair stops that attempt and reports the cause. No global pruning is performed.

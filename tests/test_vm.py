@@ -244,7 +244,7 @@ sudo() { echo "sudo $*"; }
 
     def test_restore_does_not_build_or_pull(self):
         commands = subprocess.check_output(["make", "-n", "restore"], text=True)
-        self.assertIn("up -d --no-build --pull never", commands)
+        self.assertIn("scripts/recovery.py restore", commands)
         self.assertNotIn("--build", commands)
 
     def test_cpu_cap(self):

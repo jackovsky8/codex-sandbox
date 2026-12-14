@@ -4,3 +4,10 @@ api.openai.com
 chatgpt.com
 oaiusercontent.com
 *.oaiusercontent.com
+# Exact dependency download hosts, HTTPS only.
+cdn.playwright.dev
+storage.googleapis.com
+archive.ubuntu.com
+security.ubuntu.com
+registry.npmjs.org
+repo.maven.apache.org

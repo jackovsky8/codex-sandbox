@@ -6,11 +6,14 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 from pathlib import PurePosixPath
 
 if __package__:
+    from . import fixtures
     from .approvals import require, digest, reference, canonical
 else:
+    import fixtures
     from approvals import require, digest, reference, canonical
 
 LABEL = "local.sandbox.request"
@@ -68,14 +71,16 @@ def port(n):
     return n
 
 
-def files(snapshot):
+def files(snapshot, fixture=False, build=False):
     fields(snapshot, "files directory")
     entries = snapshot["files"]
     require(
         isinstance(entries, dict)
-        and 0 < len(entries) <= 2048
+        and 0 < len(entries) <= (5000 if fixture else 2048)
         and type(snapshot["directory"]) == bool
     )
+    total = 0
+    limit = fixtures.BUILD if build else fixtures.TOTAL if fixture else 5 * 1024**2
     for path, raw in entries.items():
         p = PurePosixPath(path)
         require(
@@ -88,7 +93,31 @@ def files(snapshot):
             ),
             "Unsafe snapshot path",
         )
-        base64.b64decode(raw, validate=True)
+        if isinstance(raw, dict):
+            require((fixture or build) and fixtures.safe(path), "Unsafe snapshot")
+            require(
+                type(raw.get("size")) == int and 0 <= raw["size"] <= limit - total,
+                "Snapshot too large",
+            )
+            total += raw["size"]
+            # Scan a marker even if the opening or closing text crosses a chunk boundary.
+            tail = b""
+            for part in fixtures.verified_chunks(raw, fixtures.BUILD if build else fixtures.FILE):
+                block = tail + part
+                require(
+                    not re.search(rb"-----BEGIN [^\n]*PRIVATE KEY-----", block),
+                    "Private key refused",
+                )
+                line = block.rsplit(b"\n", 1)[-1]
+                tail = (b"-----BEGIN " if b"-----BEGIN " in line else b"") + line[-16:]
+        else:
+            require(fixtures.safe(path) or (not fixture and path == ".dockerignore"), "Unsafe file")
+            content = base64.b64decode(raw, validate=True)
+            require(
+                not re.search(rb"-----BEGIN [^\n]*PRIVATE KEY-----", content), "Private key refused"
+            )
+            total += len(content)
+            require(total <= limit, "Snapshot too large")
     require(snapshot["directory"] or len(entries) == 1)
     return entries
 
@@ -97,9 +126,12 @@ def instructions(build):
     fields(build, "snapshot dockerfile network")
     require(build.get("network", "default") in ("default", "none"))
     path = build.get("dockerfile", "Dockerfile")
-    data = files(build["snapshot"])
+    data = files(build["snapshot"], build=True)
     require(build["snapshot"]["directory"] and path in data, "Missing Dockerfile")
-    lines = base64.b64decode(data[path]).decode().splitlines()
+    require(isinstance(data[path], str), "Dockerfile must be inline")
+    source = base64.b64decode(data[path], validate=True)
+    require(len(source) <= 5 * 1024**2, "Dockerfile exceeds 5 MiB")
+    lines = source.decode().splitlines()
     out = []
     for line in lines:
         line = line.strip()
@@ -202,7 +234,7 @@ def service(spec, volumes, networks):
                 and "source" not in mount,
                 "Host mounts forbidden",
             )
-            files(mount["snapshot"])
+            files(mount["snapshot"], fixture=True)
             mounts.append({"snapshot": mount["snapshot"], "target": target, "read_only": True})
     result["volumes"] = mounts
     return result
@@ -232,15 +264,27 @@ def project(model):
     return {"scope": "compose-" + scope, "services": services, "images": refs}
 
 
-def archive(entries):
-    data = io.BytesIO()
+def archive(entries, data=None):
+    if data is None:
+        data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         for path, encoded in entries.items():
-            raw = base64.b64decode(encoded, validate=True)
             info = tarfile.TarInfo(path)
-            info.size = len(raw)
             info.mode = 0o444
-            tar.addfile(info, io.BytesIO(raw))
+            if isinstance(encoded, dict):
+                # Verify again immediately before the daemon gets the immutable archive.
+                info.size = encoded["size"]
+                with tempfile.SpooledTemporaryFile(
+                    max_size=fixtures.CHUNK, dir=fixtures.store.ROOT
+                ) as source:
+                    for part in fixtures.verified_chunks(encoded, fixtures.BUILD):
+                        source.write(part)
+                    source.seek(0)
+                    tar.addfile(info, source)
+            else:
+                raw = base64.b64decode(encoded, validate=True)
+                info.size = len(raw)
+                tar.addfile(info, io.BytesIO(raw))
     data.seek(0)
     return data
 
@@ -264,17 +308,18 @@ def build_image(client, build, pins):
     data["Dockerfile"] = base64.b64encode(dockerfile.encode()).decode()
     data.pop(".dockerignore", None)
     tag = "sandbox-build:" + digest([build, base])
-    image, _ = client.images.build(
-        fileobj=archive(data),
-        custom_context=True,
-        network_mode="none",
-        pull=False,
-        use_config_proxy=False,
-        rm=True,
-        forcerm=True,
-        tag=tag,
-        container_limits={"memory": 1073741824, "cpushares": 512},
-    )
+    with tempfile.TemporaryFile(dir=fixtures.store.ROOT) as context:
+        image, _ = client.images.build(
+            fileobj=archive(data, context),
+            custom_context=True,
+            network_mode="none",
+            pull=False,
+            use_config_proxy=False,
+            rm=True,
+            forcerm=True,
+            tag=tag,
+            container_limits={"memory": 1073741824, "cpushares": 512},
+        )
     return image.id
 
 

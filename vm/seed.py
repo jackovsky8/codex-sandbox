@@ -18,11 +18,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 FILES = """Makefile compose.yaml compose.remote.yaml compose.bwrap.yaml
 tools/bwrap/check.sh tools/bwrap/extra-rules.json tools/bwrap/probe.py tools/bwrap/README.md .env.example README.md SECURITY.md
 config/services.yaml config/services.example.yaml broker/policy.py scripts/catalog.py scripts/images.py tests/test_catalog.py config/domains.txt sandbox/AGENTS.md sandbox/config.toml
-sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/workspace.py sandbox/sandbox-toolchains/SKILL.md
-sandbox/servicectl sandbox/settings.xml scripts/setup.sh scripts/pair.sh scripts/resolve.py
+sandbox/playwright.sh sandbox/browser.cjs sandbox/tunnel.cjs sandbox/e2e.sh sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/workspace.py sandbox/sandbox-toolchains/SKILL.md
+sandbox/servicectl sandbox/settings.xml scripts/setup.sh scripts/recovery.py scripts/pair.sh scripts/resolve.py
 tests/security.sh vm/bootstrap.sh vm/cloud-init.yaml vm/seed.py vm/first_boot.py vm/images.json
 vm/README.md vm/config.example.env vm/systemd/codex-sandbox.service
-broker/server.py broker/approvals.py broker/engine.py broker/gateway.py sandbox/project.py sandbox/gh.py
+broker/browser.py broker/fixtures.py broker/server.py broker/approvals.py broker/engine.py broker/gateway.py sandbox/project.py sandbox/gh.py
 tests/services.sh tests/test_gateway.py tests/integration.sh tests/java/pom.xml tests/java/Smoke.java
 proxy/network.py proxy/server.py proxy/rules.py proxy/https.py proxy/admin.py tests/test_auth.py tests/test_broker.py tests/test_proxy.py tests/test_vm.py
 vm/modules/prerequisites.sh vm/modules/users.sh vm/modules/hardening.sh vm/modules/firewall.sh
@@ -147,7 +147,7 @@ if __name__ == "__main__":
             bundle({"config/services.local.yaml": local.read_bytes()} if local.exists() else {})
         )
     elif sys.argv[1:] == ["--ssh-archive"]:
-        # Leave room for the remote shell command under Linux's argument limit.
+        # Stream the installer to the pinned SSH session after sudo authentication.
         sys.stdout.buffer.write(bundle({"compose.remote.yaml": remote_name()}, compression="xz"))
     elif sys.argv[1:] == ["--archive"]:
         sys.stdout.buffer.write(bundle())

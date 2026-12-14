@@ -2,6 +2,8 @@
 """Use the real Compose parser. Send a self-contained request, never host paths."""
 
 import base64
+import hashlib
+import re
 import json
 import os
 from pathlib import Path
@@ -15,29 +17,104 @@ CLI = "/usr/local/lib/docker-real"
 ROOT = Path("/workspace")
 
 
-def snapshot(path):
+def safe(path):
+    parts = path.lower().split("/")
+    return not any(
+        x.startswith(".")
+        or x
+        in {
+            "node_modules",
+            "target",
+            "build",
+            "dist",
+            "secrets",
+            "credentials",
+            "auth.json",
+            "id_rsa",
+            "id_ed25519",
+            "settings.xml",
+            "test-results",
+            "playwright-report",
+        }
+        or x.endswith((".key", ".pem", ".p12", ".keyring", ".jks", ".pfx", ".kdbx"))
+        for x in parts
+    )
+
+
+def chunked(content):
+    chunks = []
+    for offset in range(0, len(content), 1024**2):
+        chunk = content[offset : offset + 1024**2]
+        key = hashlib.sha256(chunk).hexdigest()
+        body = {"sha256": key, "data": base64.b64encode(chunk).decode()}
+        req = urllib.request.Request(
+            "http://broker:2375/fixtures/chunk",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20):
+                chunks.append(key)
+        except urllib.error.HTTPError as error:
+            sys.exit(json.load(error)["message"])
+    return {"size": len(content), "chunks": chunks, "sha256": hashlib.sha256(content).hexdigest()}
+
+
+BUILD_LIMIT = 256 * 1024**2
+
+
+def snapshot(path, fixture=False, dockerfile="Dockerfile"):
     path = Path(os.path.abspath(path))
-    if not path.is_relative_to(ROOT) or path.resolve(strict=True) != path:
-        sys.exit("Snapshots require regular workspace paths without symlinks")
+    if (
+        not path.is_relative_to(ROOT)
+        or path.resolve(strict=True) != path
+        or not safe(str(path.relative_to(ROOT)))
+    ):
+        sys.exit("Snapshots require safe workspace paths without symlinks")
+    directory = path.is_dir()
+    if directory and (path / ".dockerignore").exists():
+        sys.exit(
+            "Use an explicitly staged directory or pinned image for contexts with .dockerignore"
+        )
     files = {}
     size = 0
-    directory = path.is_dir()
-    for file in sorted(path.rglob("*")) if directory else [path]:
-        if file.is_symlink():
-            sys.exit("Snapshot symlink refused")
+    candidates = sorted(path.rglob("*")) if directory else [path]
+    pending = []
+    limit = 64 * 1024**2 if fixture else BUILD_LIMIT
+    for file in candidates:
+        name = str(file.relative_to(path)) if directory else file.name
+        if file.is_symlink() or not safe(name):
+            sys.exit("Use a clean project snapshot without private files")
         if file.is_dir():
             continue
-        name = str(file.relative_to(path)) if directory else file.name
+        info = file.stat()
+        size += info.st_size
+        if not file.is_file() or info.st_nlink != 1 or len(pending) >= (5000 if fixture else 2048):
+            sys.exit("Invalid or oversized snapshot")
         if (
-            not file.is_file()
-            or file.name.startswith(".env")
-            or set(Path(name).parts) & {".ssh", ".git", ".aws", ".codex"}
+            size > limit
+            or (fixture and info.st_size > 16 * 1024**2)
+            or (not fixture and name == dockerfile and info.st_size > 5 * 1024**2)
         ):
-            sys.exit("Use a clean project snapshot without private files")
-        size += file.stat().st_size
-        if size > 5 * 1024**2:
-            sys.exit("Snapshot exceeds 5 MiB")
-        files[name] = base64.b64encode(file.read_bytes()).decode()
+            sys.exit("Snapshot exceeds allowed size")
+        pending.append((file, name, info))
+    large = size > 5 * 1024**2
+    for file, name, info in pending:
+        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if Path(os.readlink(f"/proc/self/fd/{stream.fileno()}")) != file:
+                sys.exit("Snapshot path changed")
+            if os.fstat(stream.fileno()) != info:
+                sys.exit("Snapshot file changed")
+            content = stream.read(info.st_size + 1)
+        if len(content) != info.st_size:
+            sys.exit("Snapshot size changed")
+        if re.search(rb"-----BEGIN [^\n]*PRIVATE KEY-----", content):
+            sys.exit("Private key refused")
+        files[name] = (
+            chunked(content)
+            if fixture or (large and name != dockerfile)
+            else base64.b64encode(content).decode()
+        )
     return {"files": files, "directory": directory}
 
 
@@ -134,12 +211,14 @@ def main(args):
         for service in model["services"].values():
             if "build" in service:
                 build = service["build"]
-                build["snapshot"] = snapshot(build.pop("context"))
+                build["snapshot"] = snapshot(
+                    build.pop("context"), dockerfile=build.get("dockerfile", "Dockerfile")
+                )
             for vol in service.get("volumes", []):
                 if vol["type"] == "bind":
                     if not vol.get("read_only"):
                         sys.exit("Writable bind mounts are forbidden")
-                    vol["snapshot"] = snapshot(vol.pop("source"))
+                    vol["snapshot"] = snapshot(vol.pop("source"), fixture=True)
     data = {"action": op, "project": model["name"], "targets": args}
     if op == "down":
         data.update(

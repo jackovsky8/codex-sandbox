@@ -383,17 +383,28 @@ def release(client, scope):
         net = client.networks.get("sb-" + scope)
         if net.attrs.get("Labels", {}).get(engine.SCOPE) != scope:
             return
-        peers = net.attrs.get("Containers", {})
-        if peers:
-            import os
+        import os
 
-            broker = client.containers.get(os.environ["HOSTNAME"])
-            if set(peers) != {broker.id}:
-                return
+        # Stopped containers may still reference the network without an active endpoint.
+        if client.containers.list(all=True, filters={"label": engine.SCOPE + "=" + scope}):
+            return
+        broker = client.containers.get(os.environ["HOSTNAME"])
+        peers = net.attrs.get("Containers") or {}
+        if set(peers) - {broker.id}:
+            return
+        if broker.id in peers or net.name in broker.attrs["NetworkSettings"]["Networks"]:
             net.disconnect(broker)
+        broker.reload()
+        net.reload()
+        if net.name in broker.attrs["NetworkSettings"]["Networks"] or net.attrs.get("Containers"):
+            return
         net.remove()
     except docker.errors.NotFound:
         pass
+    except docker.errors.APIError as exc:
+        if exc.status_code != 409:
+            raise
+        # A concurrent attachment won the race. The periodic cleaner will retry.
 
 
 def launch(client, data):
@@ -473,9 +484,12 @@ def launch(client, data):
 
 
 def reap(client):
+    import docker
+
     with store.journal() as db:
         items = instances(client)
         live = set()
+        active_scopes = set()
         for item in items:
             key = item.labels[engine.LABEL]
             created = item.labels.get(engine.CREATED)
@@ -487,15 +501,21 @@ def reap(client):
                 ).timestamp()
             )
             if not authorized(db, key) or time.time() - stamp > TTL:
-                item.remove(force=True, v=True)
+                try:
+                    item.remove(force=True, v=True)
+                except docker.errors.NotFound:
+                    pass
             elif item.status == "running":
                 live.add(item.id)
+                active_scopes.add(item.labels[engine.SCOPE])
         for cid, _ in list(RELAYS):
             if cid not in live:
                 forget(cid)
         for net in client.networks.list(filters={"label": engine.SCOPE}):
             scope = net.attrs["Labels"][engine.SCOPE]
-            if (
+            if scope in active_scopes:
+                engine.managed_network(client, scope)
+            elif (
                 scope.startswith("tc-")
                 or not db.execute("SELECT 1 FROM projects WHERE scope=?", (scope,)).fetchone()
             ):
@@ -609,6 +629,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, c, path, q, data):
         method = self.command
+        if path == "/fixtures/chunk" and method == "POST":
+            from fixtures import put
+
+            require(not q)
+            put(data)
+            return self.send(200, {"accepted": True})
+        if path == "/browser" and method == "POST":
+            from browser import endpoint
+
+            require(not data and not q)
+            return self.send(200, endpoint())
         if path == "/projects" and method == "POST":
             if data.get("action") == "run":
                 engine.fields(data, "action project probe")

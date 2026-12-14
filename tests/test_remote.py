@@ -89,7 +89,7 @@ source vm/virtualbox/remote.sh
             self.assertIn("startvm example --type headless", result)
             self.assertIn("first-boot-pending", result)
             self.assertIn("launcher-v4", result)
-            self.assertIn("review-v10", result)
+            self.assertIn("review-v17", result)
             self.assertIn("cloud-init status --wait --long", result)
             self.assertIn("StrictHostKeyChecking=yes", result)
             self.assertIn("sudo -n -H -u sandbox", result)
@@ -202,7 +202,7 @@ docker() { test -f signed-in; }
 make() {
     echo "$2" >> calls
     case "$2" in
-        doctor) if test -f fail-check; then echo unavailable >&2; return 1; fi ;;
+        ready) if test -f fail-check; then echo unavailable >&2; return 1; fi ;;
         login) touch signed-in ;;
         stack-remote-start) touch .remote-enabled ;;
         stack-remote-status) test -f .remote-enabled ;;
@@ -227,7 +227,7 @@ make() {
             (root / "fail-check").touch()
             failed = run("remote")
             self.assertNotEqual(failed.returncode, 0)
-            self.assertIn("12/12", failed.stderr)
+            self.assertNotIn("12/12", failed.stderr)
             self.assertIn("unavailable", failed.stderr)
             (root / "first-boot-pending").touch()
             self.assertNotEqual(run("remote").returncode, 0)

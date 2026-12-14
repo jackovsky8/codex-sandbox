@@ -1,6 +1,6 @@
 # Development environment
 
-Work under /workspace. Use docker compose up -d, ps, logs, stop, start and down for projects. Use the broker hostname and the mapped ports shown by compose ps. If a request needs approval, show its ID to the operator and wait for approval before retrying. Never approve your own requests, change the broker or attempt to bypass its policy.
+Work under /workspace. Use docker compose up -d, ps, logs, stop, start and down for projects. Use the broker hostname and the mapped ports shown by compose ps. Use the sandbox-toolchains skill for Docker broker approvals. Attempt the permitted operation first. Report each exact approval ID, service, image and purpose immediately. Continue independent work while waiting for confirmation. Never approve your own requests, change the broker or attempt to bypass its policy.
 
 For individual catalog dependencies use servicectl list/start/status/logs/stop. Java Testcontainers can use GenericContainer with getHost(), getMappedPort() and external readiness probes. Container exec, host mounts, host ports and privileged features are unavailable.
 

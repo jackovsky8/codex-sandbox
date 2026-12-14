@@ -59,14 +59,20 @@ build: setup ## Build the sandbox images
 
 # -- Sandbox lifecycle
 
-start: setup ## Build and start the sandbox
-	python3 scripts/images.py prepare
-	docker compose up -d --build
+.PHONY: ready vm-diagnose
+start: ## Build and start the sandbox
+	flock -w 90 "$$(dirname "$(DOCKER_SOCKET)")/codex-restore.lock" python3 scripts/recovery.py start
 	@if [[ -f /etc/codex-sandbox/managed ]]; then touch .vm-enabled; fi
 
-restore: setup ## Restore from existing images without pulling
-	python3 scripts/images.py prepare
-	docker compose up -d --no-build --pull never
+restore ready:
+	@flock -w 90 "$$(dirname "$(DOCKER_SOCKET)")/codex-restore.lock" python3 scripts/recovery.py $@
+
+.PHONY: browser-check
+browser-check: ## Verify browser support in a fresh Codex thread
+	@bash vm/virtualbox/manage.sh $@
+
+vm-diagnose: ## Inspect VM services without changing them
+	@bash vm/virtualbox/manage.sh $@
 
 stop: ## Stop the stack and disposable services
 	@rm -f .vm-enabled

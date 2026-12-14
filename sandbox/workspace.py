@@ -63,6 +63,22 @@ def selected(projects):
     return next(iter(projects.values())) if len(projects) == 1 else ROOT
 
 
+CACHE_DIRS = (".m2/repository", ".npm", ".cache/ms-playwright", ".cache/playwright-runtime")
+
+
+def cache_roots(home):
+    roots = ["/workspace"]
+    for directory in CACHE_DIRS:
+        parent = home
+        for part in Path(directory).parts:
+            parent /= part
+            if parent.is_symlink():
+                raise ValueError("Cache path is a symlink")
+            parent.mkdir(mode=0o700, exist_ok=True)
+        roots.append(str(parent))
+    return roots
+
+
 def configure():
     path = CONFIG / "config.toml"
     raw = read(path)
@@ -93,6 +109,17 @@ def configure():
         config["sandbox_workspace_write"] = settings
         if tomllib.loads(raw) != config:
             raise ValueError("Cannot safely migrate custom TOML")
+    roots = cache_roots(CONFIG.parent)
+    if settings.get("writable_roots") == ["/workspace"]:
+        updated = re.sub(
+            r'(?m)^writable_roots\s*=\s*\["/workspace"\]$',
+            "writable_roots = " + json.dumps(roots),
+            raw,
+            count=1,
+        )
+        settings["writable_roots"] = roots
+        if tomllib.loads(updated) == config:
+            raw = updated
     save(path, raw)
 
 
@@ -156,7 +183,7 @@ def status(folder):
         print(f"Codex shell degraded ({reason}). Remote can connect. See README for diagnostics.")
 
 
-def shell_probe(folder):
+def shell_probe(folder, browser=False):
     """Test Remote's thread policy without attaching to the live server or sending a prompt."""
     cfg = tomllib.loads(read(CONFIG / "config.toml"))
     if cfg.get("sandbox_mode") != "workspace-write":
@@ -177,11 +204,15 @@ def shell_probe(folder):
         rm "$file"
         pwd
     """
+    if browser:
+        command += "\nsandbox-e2e doctor\n"
     with tempfile.TemporaryDirectory(dir=HOME) as temp:
         # Keep the second server's state separate and copy no credentials, hooks or plugins.
         (Path(temp) / "config.toml").write_text(
             'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
-            '[sandbox_workspace_write]\nwritable_roots = ["/workspace"]\n'
+            "[sandbox_workspace_write]\nwritable_roots = "
+            + json.dumps(settings["writable_roots"])
+            + "\n"
             + "network_access = "
             + json.dumps(settings.get("network_access", False))
             + "\n"
@@ -214,25 +245,37 @@ def shell_probe(folder):
             sys.exit("Shell probe timed out")
 
         signal.signal(signal.SIGALRM, timeout)
-        signal.alarm(40)
+        signal.alarm(180 if browser else 40)
         try:
             rpc(1, "initialize", {"clientInfo": {"name": "workspace-check", "version": "1.0"}})
             rpc(None, "initialized", {})
             thread = rpc(2, "thread/start", {"ephemeral": True})
             policy = thread["sandbox"]
-            if policy.get("type") != "workspaceWrite" or "/workspace" not in policy.get(
-                "writableRoots", []
+            # Codex omits the implicit cwd from additional writable roots.
+            if policy.get("type") != "workspaceWrite" or (
+                folder != ROOT and str(ROOT) not in policy.get("writableRoots", [])
             ):
                 sys.exit("Unexpected app-server sandbox policy")
             result = rpc(
                 3,
                 "command/exec",
-                {"command": ["sh", "-ec", command], "cwd": str(folder), "sandboxPolicy": policy},
+                {
+                    "command": ["sh", "-ec", command],
+                    "cwd": str(folder),
+                    "sandboxPolicy": policy,
+                    "timeoutMs": 165000 if browser else 15000,
+                },
             )
-            if result["exitCode"] or result["stdout"].strip() != str(folder):
+            if browser:
+                for line in result["stdout"].splitlines():
+                    if re.fullmatch(r"(PASS|FAIL|BLOCKED) [a-zA-Z0-9 ._-]{1,100}", line):
+                        print(line)
+            if result["exitCode"] or (not browser and result["stdout"].strip() != str(folder)):
                 error = result["stderr"]
                 if "bwrap:" in error:
                     sys.exit("Bubblewrap denied namespace or mount setup")
+                if browser:
+                    sys.exit("Browser diagnostics incomplete. Review failed or blocked checks.")
                 sys.exit("Workspace read, write or isolation check failed")
         finally:
             signal.alarm(0)
@@ -261,6 +304,8 @@ def main(args):
         print("Selected", projects[name])
         return
     folder = selected(projects)
+    if args == ["browser-check"]:
+        return shell_probe(folder, True)
     if args == ["probe"]:
         return shell_probe(folder)
     if args == ["status"]:

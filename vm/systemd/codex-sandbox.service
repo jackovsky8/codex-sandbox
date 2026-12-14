@@ -13,7 +13,7 @@ WorkingDirectory=/opt/codex-sandbox
 ExecStart=/usr/bin/make restore
 Restart=on-failure
 RestartSec=20
-TimeoutStartSec=90
+TimeoutStartSec=420
 
 [Install]
 WantedBy=default.target

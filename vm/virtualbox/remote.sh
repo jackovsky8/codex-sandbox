@@ -47,7 +47,7 @@ connection=(-F /dev/null -o ConnectTimeout=10 -o IdentitiesOnly=yes
 echo 'Waiting for provisioning...'
 check=''
 if [[ $action == remote ]]; then
-    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v10 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
+    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v17 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
 fi
 status=0
 ssh -T -o StrictHostKeyChecking="$strict" "${connection[@]}" "
@@ -61,15 +61,23 @@ ssh -T -o StrictHostKeyChecking="$strict" "${connection[@]}" "
     $check" </dev/null || status=$?
 if [[ $status == 42 && $action == remote ]]; then
     echo 'Updating the managed sandbox. The workspace and login are preserved.'
-    payload=$(python3 "$root/vm/seed.py" --ssh-archive | base64 -w0)
-    if (("${#payload}" > 125000)); then
-        echo 'Installer exceeds the SSH command size limit.' >&2
-        exit 1
-    fi
-    python3 scripts/vm_auth.py "$state" install ssh -T -o StrictHostKeyChecking=yes "${connection[@]}" <<EOF
-bash -ec 'umask 077; d=\$(mktemp -d); trap "rm -rf -- \$d" EXIT; cd "\$d"; umask 022; echo $payload | base64 -d | tar xJf -; bash "\$d/vm/remote.sh" install'
-EOF
+    python3 "$root/vm/seed.py" --ssh-archive | python3 scripts/vm_auth.py "$state" archive ssh -T -o StrictHostKeyChecking=yes "${connection[@]}"
 elif ((status)); then
     exit "$status"
+fi
+if [[ $action == remote && -s $state/machine-id ]]; then
+    if [[ ! -s $state/browser/known_hosts ]]; then
+        echo 'Provisioning the isolated browser worker...'
+        VM_BROWSER_SSH_PORT="${VM_BROWSER_SSH_PORT:-2298}" bash vm/virtualbox/browser.sh "$state" >"$state/browser-setup.log" 2>&1 || echo 'Browser worker unavailable. See browser-setup.log.' >&2
+    fi
+    relay=(python3 vm/virtualbox/relay.py "$state" "${VM_BROWSER_SSH_PORT:-2298}" "${connection[@]}")
+    if systemctl --user is-active --quiet default.target; then
+        unit="codex-browser-$id"
+        if ! systemctl --user is-active --quiet "$unit"; then
+            systemd-run --user --quiet --collect --unit="$unit" --working-directory="$root" --property="StandardOutput=append:$state/browser-relay.log" --property="StandardError=inherit" "${relay[@]}"
+        fi
+    else
+        nohup "${relay[@]}" </dev/null >"$state/browser-relay.log" 2>&1 &
+    fi
 fi
 exec ssh -tt -o StrictHostKeyChecking=yes "${connection[@]}" "exec sudo -n -H -u sandbox /usr/local/bin/codex-remote $action"

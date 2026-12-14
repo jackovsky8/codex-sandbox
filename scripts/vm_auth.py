@@ -50,6 +50,23 @@ def run(state, mode, ssh):
                 if path.exists()
                 else getpass.getpass("Current vmadmin password: ").encode() + b"\n"
             )
+        if mode == "archive":
+            payload = sys.stdin.buffer.read(2 * 1024 * 1024)
+            if not payload.startswith(b"\xfd7zXZ\x00") or len(payload) >= 2 * 1024 * 1024:
+                raise ValueError("Invalid installer")
+            command = """sudo -k -S -p '' bash -ec 'umask 077; d=$(mktemp -d); trap "rm -rf -- $d" EXIT; cd "$d"; umask 022; echo ready; tar xJf -; bash "$d/vm/remote.sh" install'"""
+            with subprocess.Popen(
+                [*ssh, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            ) as proc:
+                proc.stdin.write(password)
+                proc.stdin.flush()
+                if proc.stdout.readline() != b"ready\n":
+                    raise ValueError("Upgrade authentication failed")
+                output, _ = proc.communicate(payload)
+                sys.stdout.buffer.write(output)
+                if proc.returncode:
+                    sys.exit("Upgrade failed")
+            return
         if mode == "install":
             if authenticate(ssh, password, sys.stdin.read()):
                 sys.exit("Upgrade failed. Check the guest log and recovery password.")

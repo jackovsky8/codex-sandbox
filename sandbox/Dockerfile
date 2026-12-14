@@ -14,6 +14,11 @@ ARG CODEX_VERSION
 RUN npm install -g --prefix /usr/local "@openai/codex@${CODEX_VERSION}" && codex --version && gh --version
 RUN userdel -r ubuntu 2> /dev/null || true
 RUN useradd -m -u 1000 -s /bin/bash codex && mkdir -p /workspace /home/codex/.codex && chown -R 1000:1000 /workspace /home/codex
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+COPY playwright.sh /opt/playwright.sh
+RUN bash /opt/playwright.sh
+COPY browser.cjs tunnel.cjs /opt/playwright/
+COPY --chmod=755 e2e.sh /usr/local/bin/sandbox-e2e
 COPY --chmod=755 project.py /usr/local/bin/docker
 COPY --chmod=755 gh.py /usr/local/bin/gh
 COPY servicectl /usr/local/bin/servicectl

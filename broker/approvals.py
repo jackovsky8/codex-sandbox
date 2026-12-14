@@ -42,7 +42,13 @@ def reference(value):
     parts = value.split("@")[0].split(":")[0].split("/")
     require(all(re.fullmatch("[a-z0-9][a-z0-9._-]*", p) for p in parts))
     if len(parts) > 1 and ("." in parts[0] or parts[0] == "localhost"):
-        require(parts[0] in REGISTRIES, "Registry not permitted")
+        require(
+            parts[0] in REGISTRIES
+            or re.fullmatch(
+                r"mcr\.microsoft\.com/playwright(?::v1\.64\.1-noble|@sha256:[a-f0-9]{64})", value
+            ),
+            "Registry not permitted",
+        )
     else:
         value = "docker.io/" + ("library/" if len(parts) == 1 else "") + value
     return value
@@ -118,7 +124,9 @@ def summary(body):
             return {k: scrub(v) for k, v in x.items()}
         if field == "files":
             return {
-                k: hashlib.sha256(base64.b64decode(v, validate=True)).hexdigest()
+                k: v["sha256"]
+                if isinstance(v, dict)
+                else hashlib.sha256(base64.b64decode(v, validate=True)).hexdigest()
                 for k, v in x.items()
             }
         if field == "environment":

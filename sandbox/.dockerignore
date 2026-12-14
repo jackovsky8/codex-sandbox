@@ -11,3 +11,7 @@
 !workspace.sh
 !workspace.py
 !sandbox-toolchains/SKILL.md
+!playwright.sh
+!browser.cjs
+!e2e.sh
+!tunnel.cjs

@@ -9,10 +9,14 @@ marker=/etc/codex-sandbox
 }
 pending=$marker/first-boot-pending
 if [[ $1 == install && $EUID == 0 ]]; then
-    if [[ ! -e $marker/review-v10 || -f $pending ]]; then
+    if [[ ! -e $marker/review-v17 || -f $pending ]]; then
         update=$(dirname "$(dirname "$(realpath "$0")")")
         cd "$update"
         dest=/opt/codex-sandbox
+        if [[ ! -f $pending && ! -f $dest/.vm-enabled ]]; then
+            echo 'Sandbox stopped. Use sudo sandbox start to explicitly resume it.' >&2
+            exit 1
+        fi
         uid=$(id -u sandbox)
         runtime=/run/user/$uid
         as_user() {
@@ -45,12 +49,12 @@ if [[ $1 == install && $EUID == 0 ]]; then
             as_user make -C "$dest" start
             as_user make -C "$dest" security-test
         fi
-        touch "$marker/review-v10"
+        touch "$marker/review-v17"
     fi
     install -o root -g root -m 755 "$0" "$helper"
     rule=$(mktemp)
     trap 'rm -f "$rule"' EXIT
-    for action in remote remote-status remote-stop remote-pair workspace-list workspace-select workspace-status vm-bwrap-enable vm-bwrap-disable; do
+    for action in browser-relay remote remote-status remote-stop remote-pair workspace-list workspace-select workspace-status vm-diagnose browser-check vm-bwrap-enable vm-bwrap-disable; do
         echo "vmadmin ALL=(sandbox) NOPASSWD: $helper $action"
     done >"$rule"
     for action in shell docker-review network-review policies audit proxy-auth-add proxy-auth-list proxy-auth-remove proxy-auth-github proxy-auth-github-list proxy-auth-github-remove; do
@@ -73,6 +77,9 @@ export DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
 export DOCKER_HOST="unix://$DOCKER_SOCKET"
 unset DOCKER_CONTEXT
 cd /opt/codex-sandbox
+if [[ $1 == browser-relay ]]; then
+    exec docker compose -f compose.yaml exec -T broker python /app/browser.py
+fi
 exec 9>"$XDG_RUNTIME_DIR/codex-launch.lock"
 flock -n 9 || {
     echo 'Another launcher is active.' >&2
@@ -84,6 +91,11 @@ if grep -q '^stack-remote-start:' Makefile; then prefix=stack-remote; fi
 stack() { make -s "$prefix-$1"; }
 workspace() { docker compose exec -T codex python3 -I /opt/workspace.py "$1"; }
 case "$1" in
+browser-check)
+    workspace browser-check
+    exit
+    ;;
+vm-diagnose) exec python3 scripts/recovery.py diagnose ;;
 vm-bwrap-enable | vm-bwrap-disable)
     exec bash tools/bwrap/check.sh "${1#vm-bwrap-}"
     ;;
@@ -114,22 +126,7 @@ if [[ ! -f .vm-enabled ]]; then
     echo 'Sandbox stopped. Use sudo sandbox start to explicitly resume it.' >&2
     exit 1
 fi
-# Keep the check in the SSH foreground group. Compose can otherwise stop
-# the whole timeout group while probing the terminal, including its timer.
-for i in {1..12}; do
-    if diagnostic=$(timeout --foreground -k 3 15 make -s doctor </dev/null 9>&- 2>&1); then
-        break
-    else
-        status=$?
-    fi
-    echo "Sandbox check $i/12 failed (exit $status)." >&2
-    if ((i == 12)); then
-        printf '%s\n' "$diagnostic" >&2
-        echo 'Run make vm-ssh and then sudo sandbox doctor for details.' >&2
-        exit 1
-    fi
-    sleep 2
-done
+make -s ready </dev/null 9>&-
 if [[ $1 == remote-pair ]]; then
     stack pair
     touch "$HOME/.remote-pair-issued"

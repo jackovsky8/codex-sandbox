@@ -5,3 +5,5 @@
 !approvals.py
 !engine.py
 !gateway.py
+!browser.py
+!fixtures.py

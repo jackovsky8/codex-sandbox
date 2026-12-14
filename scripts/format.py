@@ -76,7 +76,7 @@ def kind(path):
         return "shell"
     if path.suffix == ".toml":
         return "toml"
-    if path.suffix in {".json", ".yaml", ".yml", ".md", ".xml"}:
+    if path.suffix in {".json", ".yaml", ".yml", ".md", ".xml", ".cjs"}:
         return "prettier"
     return "unknown"
 

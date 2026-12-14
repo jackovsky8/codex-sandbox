@@ -121,7 +121,7 @@ Only the service image is used. Service environment variables, dependencies, vol
 - The sandbox wrapper uses the Docker Compose plugin to render configuration. The broker reconstructs a constrained Compose project and uses Compose for execution. Use global `-f`, `-p`, `--profile`, `--env-file` or `--project-directory` before the subcommand. Startup is detached. Use a dedicated test file if the original stack needs unsupported settings.
 - Each project has one isolated network. Supported features include service dependencies, health checks, completed init jobs, named volumes and read-only workspace file snapshots. Use a numeric non-root UID:GID. The default is `1000:1000`. Restart policies are forced off. Custom routing, outbound networks, privileged features, host paths and arbitrary exec are unavailable.
 - Use explicit tags or SHA256 digests on Docker Hub, Quay or GHCR. A change to a command, entrypoint, test environment value, health check, build input or mounted snapshot needs approval. Use disposable test values. The full approved request is private to the broker.
-- Builds use one offline stage with a pinned base and a restricted instruction set. Use a small clean context without symlinks, Git metadata, secrets or .env files. All files are included regardless of .dockerignore. Limits are 5 MiB per client snapshot and 8 MiB per encoded request. Use externally built pinned images for larger or network-dependent builds.
+- Builds use one offline stage with an approved digest-pinned base. Stage a clean context under `/workspace` with a Dockerfile and precompiled artifacts. The raw limit is 256 MiB per service and 2,048 files, including a Dockerfile of at most 5 MiB. Above 5 MiB the client transfers artifacts as verified 1 MiB chunks. The project manifest still has an 8 MiB encoded limit. See [supported build operations](sandbox/sandbox-toolchains/SKILL.md#staged-docker-builds).
 - Limits are 12 services per project, 24 managed project and Testcontainers instances in aggregate and 64 active port mappings. Project containers use one CPU, 1 GiB memory and 256 PIDs each. Instances expire after four hours. Use separate VMs for mutually untrusted projects.
 
 ### Java Testcontainers
@@ -391,3 +391,101 @@ The first run builds a local image using Docker. Later runs reuse it until a too
 The selection includes tracked and non-ignored untracked sources. Private deployment paths, local environment overrides, generated approvals, symlinks and binary files are excluded. Review new sources before formatting. Unknown text formats are reported. The formatter and secret scan require this Git checkout. They are excluded from guest deployments and never run against sandbox projects. Run formatting before committing so CI sees the same contents.
 
 Ruff formats Python including `sandbox/servicectl`. shfmt handles Bash, dockerfmt handles Dockerfiles, Taplo handles TOML and Prettier handles YAML, Markdown, JSON and XML. Plain text and systemd files get whitespace cleanup. Makefile normalization preserves recipe tabs and significant trailing spaces. A changed snapshot must produce identical output on the next pass before any source files are updated.
+
+For a read-only VM startup report, run `make vm-diagnose`. See [startup recovery](vm/README.md#startup-recovery) for automatic repair and troubleshooting.
+
+## Browser tests
+
+Run `make remote` on the host. The first launch provisions the browser worker.
+An empty workspace can run browser diagnostics before cloning a project.
+The browser installation does not change Docker's default seccomp profile.
+If a new Codex installation needs the reviewed Bubblewrap exceptions, follow
+[the separate operator setup](#bubblewrap-cannot-create-a-namespace) first.
+
+The managed Ubuntu 24.04 AMD64 Codex image
+installs Node 22.22.3 and Playwright 1.64.1 in the build. Its official
+`install --with-deps --only-shell chromium` step installs Linux libraries, fonts,
+Chrome Headless Shell 156.0.8078.4 (1248) and FFmpeg (1013). The CLI lives in
+`/opt/playwright/node_modules/playwright/cli.js`. The image sets
+`PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`. Rebuilding restores that read-only
+tree independently of the persistent home volume.
+
+From a checkout with matching dependencies installed in the root or `e2e/`:
+
+```bash
+sandbox-e2e list
+sandbox-e2e doctor
+sandbox-e2e test
+sandbox-e2e report
+```
+
+The runner uses the project's local Playwright and its existing `run-tests.mjs`
+when present. Run only trusted projects with disposable data and approved service
+endpoints. Discovery loads project code. It uses the list reporter. The test
+runner directs supported reporters to `~/.cache/playwright-runtime` via
+`PLAYWRIGHT_OUTPUT_DIR`, `PLAYWRIGHT_HTML_OUTPUT_DIR` and
+`PLAYWRIGHT_JUNIT_OUTPUT_FILE`. Keep reports private. The wrapper honors project
+environment variables and leaves application source unchanged. The project must
+support Playwright's connection environment and report paths.
+
+Use `make browser-check` on the host to test inside an ephemeral workspace-write
+Codex thread. Direct shell commands have different file permissions.
+The writable home directories added to the standard policy are `~/.npm`,
+`~/.m2/repository`, `~/.cache/ms-playwright` and `~/.cache/playwright-runtime`.
+Custom policies are preserved. Add only those directories to custom writable
+roots if needed. Run `sandbox-e2e install` from the directory containing the
+additional project CLI to populate the user cache. Select that cache explicitly
+with `PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"`. The isolated
+worker requires its matching Playwright version.
+
+Browser sessions use a separate Ubuntu 24.04 VirtualBox worker, created on demand
+through the host relay started by `make remote`. Reserve 3 GiB RAM, 2 CPUs and a
+12 GiB dynamically allocated disk. Keep host loopback TCP port 2298 free.
+The worker uses a separate pinned SSH key and a forced socket command. One
+browser session is available at a time. The server launches Chromium with
+`chromiumSandbox: true` as a non-root user in a private network namespace.
+The runner forwards only loopback TCP ports 8080 and 9000 for local test proxies. The doctor uses a separate ephemeral probe. Do not run sensitive
+listeners there. Stop test stacks after use. The relay requests VM shutdown
+after two idle minutes. There is no unsandboxed fallback.
+
+The dependency defaults allow HTTPS on the exact names `cdn.playwright.dev`,
+`storage.googleapis.com`, `archive.ubuntu.com`, `security.ubuntu.com`,
+`registry.npmjs.org` and `repo.maven.apache.org`. This includes all paths on
+those shared hosts. Other redirects still need review in `make proxy-requests`.
+The rootless Docker daemon resolves and pulls
+`mcr.microsoft.com/playwright:v1.64.1-noble` through the existing digest approval
+workflow. Run the intended operation first. Use `make approvals` on the host
+when an ID appears. The Playwright client does not need the MCR image for
+discovery. Never give the sandbox registry credentials.
+
+### Prebuilt application images and fixtures
+
+For multi-stage or network-dependent application builds, use an operator-owned
+Compose profile outside the checkout, under `/workspace`. Supply approved
+digest-pinned images and a minimal staged fixture directory. Example:
+
+```yaml
+name: disposable-browser
+services:
+  app:
+    image: ${TEST_APP_IMAGE:?supply an approved image digest}
+    user: '1000:1000'
+    expose: ['8080']
+    volumes:
+      - ./fixtures/public:/app/fixtures:ro
+```
+
+Use `docker compose -f /workspace/profiles/browser.yaml up -d`, inspect
+`ps` for mapped broker ports, then configure the project's local test proxy to
+use those endpoints. Run `down` with the same file when finished. Keep the
+profile and fixtures local and free of private data. The broker reconstructs
+one isolated project network. Split stacks that require distinct networks into
+separate reviewed projects and use scoped ports. Root jobs, custom IPAM,
+arbitrary Compose run commands and writable host mounts remain unavailable.
+
+Read-only fixture mounts transfer 1 MiB SHA256-checked chunks (16 MiB per file,
+64 MiB per snapshot, 5,000 files). The approval covers the manifest and target.
+The private chunk store is capped at 512 MiB. No host paths reach the daemon.
+Use only reviewed, clean inputs. Hidden files, symlinks, common credential
+paths and generated dependency trees are rejected. Offline build contexts have a separate 256 MiB limit per service. Contexts with ignore rules require explicitly staging allowed
+files or selecting prebuilt images. Never stage entire repositories.

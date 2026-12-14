@@ -26,7 +26,7 @@ vbox() { VBoxManage "$@"; }
 }
 automatic=false
 case "$1" in
-remote | remote-status | remote-stop | remote-pair | workspace-list | workspace-select | workspace-status | vm-bwrap-enable | vm-bwrap-disable | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-github-list | proxy-auth-github-remove | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+remote | remote-status | remote-stop | remote-pair | workspace-list | workspace-select | workspace-status | vm-diagnose | browser-check | vm-bwrap-enable | vm-bwrap-disable | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-github-list | proxy-auth-github-remove | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
     command -v ssh >/dev/null
     command -v ssh-keygen >/dev/null
     if [[ $1 == remote && ! -e $state ]]; then
@@ -136,7 +136,7 @@ id=$(cat "$state/machine-id")
 info=$(vbox showvminfo "$id" --machinereadable)
 grep -Fxq "name=\"$VM_NAME\"" <<<"$info"
 case "$1" in
-ssh | remote | remote-status | remote-stop | remote-pair | workspace-list | workspace-select | workspace-status | vm-bwrap-enable | vm-bwrap-disable | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-github-list | proxy-auth-github-remove | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
+ssh | remote | remote-status | remote-stop | remote-pair | workspace-list | workspace-select | workspace-status | vm-diagnose | browser-check | vm-bwrap-enable | vm-bwrap-disable | vm-rotate-password | proxy-requests | proxy-approve | proxy-reject | proxy-allowed | proxy-revoke | proxy-audit | approvals | approval-show | approve | reject | policies | revoke | audit | proxy-auth-github | proxy-auth-github-list | proxy-auth-github-remove | proxy-auth-add | proxy-auth-list | proxy-auth-remove)
     [[ -f $state/ssh-port && -n $VM_SSH_PUBLIC_KEY ]] || {
         echo 'SSH requires a VM created with VM_SSH_PUBLIC_KEY configured in vm/config.env.' >&2
         exit 1
@@ -150,7 +150,7 @@ ssh | remote | remote-status | remote-stop | remote-pair | workspace-list | work
         -o ForwardAgent=no -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o HostKeyAlgorithms=ssh-ed25519
         -o PreferredAuthentications=publickey -i "${VM_SSH_PUBLIC_KEY%.pub}" -p "$port" vmadmin@127.0.0.1)
     case "$1" in
-    workspace-list | workspace-select | workspace-status | vm-bwrap-enable | vm-bwrap-disable)
+    workspace-list | workspace-select | workspace-status | vm-diagnose | browser-check | vm-bwrap-enable | vm-bwrap-disable)
         if [[ $1 == workspace-select ]]; then
             [[ ${PROJECT:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || {
                 echo 'Use make workspace-select PROJECT=name' >&2
@@ -161,7 +161,7 @@ ssh | remote | remote-status | remote-stop | remote-pair | workspace-list | work
         ;;
     proxy-auth-github)
         exec python3 scripts/github_auth.py ssh -T "${admin_ssh[@]}" \
-            'test -f /etc/codex-sandbox/review-v10 && exec sudo -n /usr/local/bin/sandbox proxy-auth-github || { echo "Check enrollment and run make remote to upgrade." >&2; exit 1; }'
+            'test -f /etc/codex-sandbox/review-v17 && exec sudo -n /usr/local/bin/sandbox proxy-auth-github || { echo "Check enrollment and run make remote to upgrade." >&2; exit 1; }'
         ;;
     vm-rotate-password)
         exec python3 scripts/vm_auth.py "$state" rotate ssh -T "${admin_ssh[@]}"
@@ -221,6 +221,16 @@ destroy)
     }
     read -r -p "Permanently delete $VM_NAME and all its data? Type DELETE $id: " answer
     [[ $answer == "DELETE $id" ]]
+    if [[ -s $state/browser/machine-id ]]; then
+        worker=$(cat "$state/browser/machine-id")
+        worker_info=$(vbox showvminfo "$worker" --machinereadable)
+        grep -Fxq "name=\"pw-$id\"" <<<"$worker_info"
+        grep -Fxq 'VMState="poweroff"' <<<"$worker_info" || {
+            echo "Power off the browser worker first."
+            exit 1
+        }
+        vbox unregistervm "$worker" --delete
+    fi
     vbox unregistervm "$id" --delete
     rm -rf -- "$state"
     ;;
