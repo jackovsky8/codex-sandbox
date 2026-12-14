@@ -32,6 +32,24 @@ Remote uses the container hostname `sandbox-<physical-host-short-name>` from the
 
 See [VM administration and recovery](vm/README.md) for SSH, console access, manual setup and older guests. Existing VMs without SSH require manual setup. The launcher never replaces an existing VM.
 
+## Choose the default checkout
+
+Run these commands on the host after `make remote`. Replace `example` with a directory name from the list.
+
+```sh
+make workspace-list
+make workspace-select PROJECT=example
+make workspace-status
+```
+
+The launcher automatically chooses the only Git checkout directly under `/workspace`. With multiple checkouts, choose one explicitly. Selection restarts the Codex container and interrupts active tasks. The selection persists in the private home volume under `~/.codex/sandbox-project`. A missing selection target, no repositories or multiple repositories without a selection leave the working directory at `/workspace`. Symlinked directories and paths outside the workspace are rejected. After cloning your first project, run `make remote` again to refresh the running server.
+
+The app-server, managed shell and local Codex CLI start in the selected checkout. Codex keeps `workspace-write` with `/workspace` as an additional writable root. Existing custom root lists are preserved. Check `make workspace-status` for the actual server directory, instruction files, configured roots and native shell health.
+
+The launcher refreshes a marked section of `~/.codex/AGENTS.md` and keeps personal instructions outside it. This section identifies the workspace and checkout even when Git discovery stops at the repository root. Keep shared guidance in `/workspace/AGENTS.md` and project-specific rules and skills in the checkout. The sandbox toolchain skill is also linked under `~/.agents/skills`.
+
+Start a new Remote conversation and select the checkout when the client offers a project choice. Ask Codex to report its initial directory and Git root. A client can supply a separate conversation directory under `~/Documents/Codex`. In that case the global instructions direct project commands to the selected checkout. Existing conversations keep their own directories. A connected Remote session can still have a [blocked native shell](#bubblewrap-cannot-create-a-namespace).
+
 ## Run project dependencies on demand
 
 Startup only builds the sandbox infrastructure. Application images are pulled by digest when used. Keycloak, Redis and other test dependencies stay stopped until requested.
@@ -299,16 +317,28 @@ If Codex reports `bwrap: No permissions to create a new namespace`, run `make vm
 true
 cat /proc/sys/kernel/unprivileged_userns_clone
 unshare -Ur true
-codex sandbox linux -- true
+python3 -I /opt/workspace.py probe
 ```
 
 If the ordinary shell works but the namespace checks fail, Codex may be blocked before it starts the requested command. The VM can report `1` while Docker seccomp or Ubuntu AppArmor still restricts nested namespaces. The message alone cannot identify the enforcing policy. Keep isolation enabled. Avoid changing sysctls, adding privileges or exposing the Docker socket. Image and domain approvals have no effect on namespace creation.
+
+Codex already includes Bubblewrap. In an offline disposable container using this image, narrowly allowing namespace creation moved the failure to mount propagation. Allowing that operation moved it to mounting a temporary filesystem. A container-wide [Docker seccomp](https://docs.docker.com/engine/security/seccomp/) exception would also apply to project processes. [Kernel seccomp filters](https://docs.kernel.org/userspace-api/seccomp_filter.html) cannot inspect the mount path or filesystem type strings. The managed launcher uses Docker defaults unless the administrator enables the reviewed profile.
 
 For immediate verification, the operator can review and run a trusted project command manually in the ordinary sandbox shell. This uses the VM and container restrictions without the additional Codex workspace isolation. Instructions help an agent report the blocker but cannot grant kernel permissions.
 
 ### Disposable Compose tests
 
 Use a stable, unique project name starting with `disposable-` for test stacks. Use prebuilt images, numeric nonroot users and a dedicated approved test service instead of shell exec. Run `docker compose -p disposable-example up -d`, then `docker compose -p disposable-example wait tests` for the service exit code. Always run `docker compose -p disposable-example down --volumes --remove-orphans` in cleanup. This removes broker-owned volumes declared by that project. Ordinary down preserves volumes. The wrapper accepts `up -d --build` with the same approved offline snapshot cache as `up -d`.
+
+Review the [Bubblewrap permissions and risks](tools/bwrap/README.md) before enabling the profile. It permits additional namespace and mount operations for every process in the Codex container. Keep `workspace-write` enabled. Run these commands on the host.
+
+```sh
+make remote
+make vm-bwrap-enable
+make workspace-status
+```
+
+The enable command runs a disposable offline test before recreating only Codex. It checks the live shell and protected files, and restores Docker defaults on activation failure. The setting persists across managed restarts. Run `make vm-bwrap-disable` to restore Docker defaults. Both changes interrupt active Codex tasks. Reconnect in ChatGPT Remote afterward.
 
 ## Usage
 

@@ -29,4 +29,4 @@ Use the supplied TMPDIR for executable test fixtures. For failures involving Doc
 
 If you see `bwrap: No permissions to create a new namespace`, Codex may have failed to start its inner sandbox before the requested command ran. This workspace already runs inside a restricted container in a VM. Report the blocked command and mark its result unverified. If a simple command fails the same way, stop retrying shell commands. Continue only with available permitted tools.
 
-Do not change sysctls, disable sandboxing, request privileged Docker access or weaken seccomp or AppArmor. Docker image and network approvals cannot fix this error. The operator can verify the issue from the sandbox shell with `codex sandbox linux -- true`.
+Do not change sysctls, disable sandboxing, request privileged Docker access or weaken seccomp or AppArmor. Docker image and network approvals cannot fix this error. The operator can verify the issue from the sandbox shell with `python3 -I /opt/workspace.py probe`.

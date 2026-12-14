@@ -9,7 +9,7 @@ marker=/etc/codex-sandbox
 }
 pending=$marker/first-boot-pending
 if [[ $1 == install && $EUID == 0 ]]; then
-    if [[ ! -e $marker/review-v6 || -f $pending ]]; then
+    if [[ ! -e $marker/review-v10 || -f $pending ]]; then
         update=$(dirname "$(dirname "$(realpath "$0")")")
         cd "$update"
         dest=/opt/codex-sandbox
@@ -45,12 +45,12 @@ if [[ $1 == install && $EUID == 0 ]]; then
             as_user make -C "$dest" start
             as_user make -C "$dest" security-test
         fi
-        touch "$marker/review-v6"
+        touch "$marker/review-v10"
     fi
     install -o root -g root -m 755 "$0" "$helper"
     rule=$(mktemp)
     trap 'rm -f "$rule"' EXIT
-    for action in remote remote-status remote-stop remote-pair; do
+    for action in remote remote-status remote-stop remote-pair workspace-list workspace-select workspace-status vm-bwrap-enable vm-bwrap-disable; do
         echo "vmadmin ALL=(sandbox) NOPASSWD: $helper $action"
     done >"$rule"
     for action in shell docker-review network-review policies audit proxy-auth-add proxy-auth-list proxy-auth-remove proxy-auth-github proxy-auth-github-list proxy-auth-github-remove; do
@@ -82,7 +82,21 @@ flock -n 9 || {
 prefix=remote
 if grep -q '^stack-remote-start:' Makefile; then prefix=stack-remote; fi
 stack() { make -s "$prefix-$1"; }
+workspace() { docker compose exec -T codex python3 -I /opt/workspace.py "$1"; }
 case "$1" in
+vm-bwrap-enable | vm-bwrap-disable)
+    exec bash tools/bwrap/check.sh "${1#vm-bwrap-}"
+    ;;
+workspace-list | workspace-status)
+    workspace "${1#workspace-}"
+    exit
+    ;;
+workspace-select)
+    workspace select
+    docker compose restart codex
+    workspace status
+    exit
+    ;;
 remote-status)
     make -s status
     stack status
@@ -121,6 +135,10 @@ if [[ $1 == remote-pair ]]; then
     touch "$HOME/.remote-pair-issued"
     exit 0
 fi
+if workspace changed; then
+    echo 'Refreshing the selected checkout.'
+    docker compose restart codex
+fi
 if ! docker compose exec -T codex codex login status; then
     make -s login
     docker compose exec -T codex codex login status
@@ -138,4 +156,5 @@ if [[ ! -f $HOME/.remote-pair-issued ]]; then
     stack pair
     touch "$HOME/.remote-pair-issued"
 fi
+workspace status || echo 'Workspace diagnostics unavailable.' >&2
 echo 'Remote process running. Open ChatGPT Remote and select this sandbox. Use make remote-pair for another code.'

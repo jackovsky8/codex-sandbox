@@ -15,9 +15,10 @@ import tarfile
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-FILES = """Makefile compose.yaml compose.remote.yaml .env.example README.md SECURITY.md
+FILES = """Makefile compose.yaml compose.remote.yaml compose.bwrap.yaml
+tools/bwrap/check.sh tools/bwrap/extra-rules.json tools/bwrap/probe.py tools/bwrap/README.md .env.example README.md SECURITY.md
 config/services.yaml config/services.example.yaml broker/policy.py scripts/catalog.py scripts/images.py tests/test_catalog.py config/domains.txt sandbox/AGENTS.md sandbox/config.toml
-sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/sandbox-toolchains/SKILL.md
+sandbox/toolchains.sh sandbox/toolchains-init.sh sandbox/workspace.sh sandbox/workspace.py sandbox/sandbox-toolchains/SKILL.md
 sandbox/servicectl sandbox/settings.xml scripts/setup.sh scripts/pair.sh scripts/resolve.py
 tests/security.sh vm/bootstrap.sh vm/cloud-init.yaml vm/seed.py vm/first_boot.py vm/images.json
 vm/README.md vm/config.example.env vm/systemd/codex-sandbox.service

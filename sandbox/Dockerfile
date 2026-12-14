@@ -19,6 +19,9 @@ COPY --chmod=755 gh.py /usr/local/bin/gh
 COPY servicectl /usr/local/bin/servicectl
 COPY config.toml /home/codex/.codex/config.toml
 COPY AGENTS.md /workspace/AGENTS.md
+COPY AGENTS.md /opt/sandbox-AGENTS.md
+COPY config.toml /opt/sandbox-config.toml
+COPY workspace.py /opt/workspace.py
 RUN chmod 755 /usr/local/bin/servicectl && chown 1000:1000 /home/codex/.codex/config.toml /workspace/AGENTS.md
 COPY toolchains-init.sh /opt/toolchains-init.sh
 RUN echo "export PATH=$PATH" > /etc/profile.d/00-sandbox-path.sh

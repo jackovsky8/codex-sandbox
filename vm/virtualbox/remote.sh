@@ -1,6 +1,6 @@
 # Sourced after the VM identity, SSH port and loopback forwarding rule are checked.
 action=$1
-if grep -Fxq 'VMState="poweroff"' <<<"$info"; then
+if grep -Eq '^VMState="(poweroff|aborted)"$' <<<"$info"; then
     if [[ $action != remote ]]; then
         echo 'VM powered off. Run make remote to start it.'
         exit 1
@@ -47,7 +47,7 @@ connection=(-F /dev/null -o ConnectTimeout=10 -o IdentitiesOnly=yes
 echo 'Waiting for provisioning...'
 check=''
 if [[ $action == remote ]]; then
-    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v6 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
+    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v10 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
 fi
 status=0
 ssh -T -o StrictHostKeyChecking="$strict" "${connection[@]}" "

@@ -1,0 +1,149 @@
+[
+  {
+    "names": ["clone"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 0,
+        "op": "SCMP_CMP_EQ",
+        "value": 939655185
+      }
+    ]
+  },
+  {
+    "names": ["pivot_root"],
+    "action": "SCMP_ACT_ALLOW"
+  },
+  {
+    "names": ["unshare"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 0,
+        "op": "SCMP_CMP_EQ",
+        "value": 268435456
+      }
+    ]
+  },
+  {
+    "names": ["umount2"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 1,
+        "op": "SCMP_CMP_EQ",
+        "value": 2
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 573440
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 6
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 3236810752
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 53248
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 311296
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 10
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 36903
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 2134055
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 2134063
+      }
+    ]
+  },
+  {
+    "names": ["mount"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [
+      {
+        "index": 3,
+        "op": "SCMP_CMP_EQ",
+        "value": 2134054
+      }
+    ]
+  }
+]

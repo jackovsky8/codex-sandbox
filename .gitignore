@@ -35,3 +35,4 @@ user-data
 meta-data
 network-config
 .vm-enabled
+.bwrap-profile*

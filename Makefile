@@ -6,7 +6,8 @@ ifneq ($(wildcard .docker-local/),)
 export DOCKER_CONFIG := $(CURDIR)/.docker-local
 endif
 override export DOCKER_SOCKET := $(if $(XDG_RUNTIME_DIR),$(XDG_RUNTIME_DIR),/run/user/$(shell id -u))/docker.sock
-export COMPOSE_FILE := compose.yaml$(if $(wildcard .remote-enabled),:compose.remote.yaml)
+BWRAP_OVERRIDE := $(if $(wildcard .bwrap-profile),-f compose.bwrap.yaml)
+export COMPOSE_FILE := compose.yaml$(if $(wildcard .remote-enabled),:compose.remote.yaml)$(if $(BWRAP_OVERRIDE),:compose.bwrap.yaml)
 override export DOCKER_HOST := unix://$(DOCKER_SOCKET)
 unexport DOCKER_CONTEXT
 export SERVICE_HOSTS := $(shell python3 -c 'import json,re; d=json.load(open("config/approved.json")); print(",".join(k for k in d.get("services",d) if re.fullmatch("[a-z][a-z0-9-]*", k)))' 2>/dev/null)
@@ -80,7 +81,7 @@ status: ## Show container status
 	docker ps --filter label=local.codex-sandbox.managed
 
 shell: ## Open a sandbox shell
-	docker compose exec codex bash
+	docker compose exec codex workspace-init bash
 
 logs: ## Show broker and proxy logs
 	docker compose logs --tail=100 broker proxy
@@ -94,9 +95,27 @@ logout: stack-remote-stop ## Disable remote access and sign out
 	docker compose exec codex codex logout
 
 codex: ## Open the local Codex CLI
-	docker compose exec codex codex
+	docker compose exec codex workspace-init codex
 
 # -- ChatGPT Remote on VirtualBox
+
+.PHONY: vm-bwrap-enable vm-bwrap-disable
+vm-bwrap-enable: ## Test and enable the reviewed Codex Bubblewrap profile
+	@bash vm/virtualbox/manage.sh $@
+
+vm-bwrap-disable: ## Restore Docker default seccomp for Codex
+	@bash vm/virtualbox/manage.sh $@
+
+.PHONY: workspace-list workspace-select workspace-status
+workspace-list: ## List Git checkouts inside the running VM
+	@bash vm/virtualbox/manage.sh $@
+
+workspace-select: ## Select PROJECT=name and restart the Codex container
+	@bash vm/virtualbox/manage.sh $@
+
+workspace-status: ## Check directories, instructions and native shell support
+	@bash vm/virtualbox/manage.sh $@
+
 
 remote remote-status remote-pair remote-stop: ## Launch, inspect, pair or stop ChatGPT Remote
 	@bash vm/virtualbox/manage.sh $@
@@ -112,11 +131,11 @@ stack-remote-help: ## Show the installed remote CLI options
 stack-remote-start: setup ## Enable remote control
 	docker compose exec -T codex codex login status
 	docker compose exec -T codex codex app-server --help | grep -q -- --listen
-	docker compose -f compose.yaml -f compose.remote.yaml up -d --no-build codex
+	docker compose -f compose.yaml -f compose.remote.yaml $(BWRAP_OVERRIDE) up -d --no-build codex
 	@touch .remote-enabled
 
 stack-remote-stop: setup ## Return to the idle local container
-	docker compose -f compose.yaml up -d --no-build --force-recreate --no-deps codex
+	docker compose -f compose.yaml $(BWRAP_OVERRIDE) up -d --no-build --force-recreate --no-deps codex
 	@rm -f .remote-enabled
 
 stack-remote-status: ## Check remote control socket and login

@@ -8,4 +8,8 @@ if [[ ! -L /workspace/.agents && ! -L $skills ]]; then
         ln -sT /opt/sandbox-toolchains "$skills/sandbox-toolchains"
     fi
 fi
-exec "$@"
+if [[ ! -L $HOME/.agents && ! -L $HOME/.agents/skills ]]; then
+    mkdir -p "$HOME/.agents/skills"
+    ln -sT /opt/sandbox-toolchains "$HOME/.agents/skills/sandbox-toolchains" 2>/dev/null || test -e "$HOME/.agents/skills/sandbox-toolchains"
+fi
+exec python3 -I /opt/workspace.py launch "$@"

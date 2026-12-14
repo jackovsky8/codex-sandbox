@@ -9,4 +9,5 @@
 !toolchains.sh
 !toolchains-init.sh
 !workspace.sh
+!workspace.py
 !sandbox-toolchains/SKILL.md

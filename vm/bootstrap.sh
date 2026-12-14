@@ -42,7 +42,7 @@ if [[ -f $marker/first-boot-pending ]]; then
 else
     echo 'Updated sandbox files. Existing startup preferences preserved.'
 fi
-touch "$marker/review-v6"
+touch "$marker/review-v10"
 if [[ -f $marker/remote-launcher ]]; then
     bash vm/remote.sh install
 fi

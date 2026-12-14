@@ -1,0 +1,5 @@
+services:
+  codex:
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./.bwrap-profile
