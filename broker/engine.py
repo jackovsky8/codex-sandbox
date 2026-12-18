@@ -167,6 +167,8 @@ def service(spec, volumes, networks):
     if "build" in spec:
         base, lines = instructions(spec["build"])
         result["build"] = {"snapshot": spec["build"]["snapshot"], "steps": lines, "base": base}
+        if spec["build"].get("dockerfile", "Dockerfile") != "Dockerfile":
+            result["build"]["dockerfile"] = spec["build"]["dockerfile"]
     else:
         result["image"] = reference(spec["image"])
     for key in ("command", "entrypoint"):
@@ -422,15 +424,21 @@ def compose(client, key, body, pins, action, targets, db, orphans=False):
         build = s.pop("build", None)
         if action == "up":
             if build:
-                previous = db.execute(
-                    "SELECT image FROM artifacts WHERE id=? AND service=?", (key, n)
-                ).fetchone()
+                cache = digest([build, pins[build["base"]]])
+                db.execute("CREATE TABLE IF NOT EXISTS builds(hash TEXT PRIMARY KEY,image TEXT)")
+                previous = db.execute("SELECT image FROM builds WHERE hash=?", (cache,)).fetchone()
                 if previous:
-                    s["image"] = client.images.get(previous[0]).id
-                else:
+                    import docker
+
+                    try:
+                        s["image"] = client.images.get(previous[0]).id
+                    except docker.errors.ImageNotFound:
+                        previous = None
+                if not previous:
                     s["image"] = build_image(client, build, pins)
-                    db.execute("INSERT INTO artifacts VALUES(?,?,?)", (key, n, s["image"]))
-                    db.commit()
+                    db.execute("INSERT OR REPLACE INTO builds VALUES(?,?)", (cache, s["image"]))
+                db.execute("INSERT OR REPLACE INTO artifacts VALUES(?,?,?)", (key, n, s["image"]))
+                db.commit()
             else:
                 s["image"] = pins[s["image"]]
                 ensure(client, s["image"])

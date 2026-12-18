@@ -166,8 +166,8 @@ proxy-requests proxy-approve proxy-reject proxy-allowed proxy-revoke proxy-audit
 	@bash vm/virtualbox/manage.sh $@
 
 
-.PHONY: approvals approval-show approve reject policies revoke audit service-test compose-test testcontainers-test
-approvals approval-show approve reject policies revoke audit: ## Review VM requests and policies
+.PHONY: approvals approvals-export approvals-import approvals-diff approval-show approve reject policies revoke audit service-test compose-test testcontainers-test
+approvals approvals-export approvals-import approvals-diff approval-show approve reject policies revoke audit: ## Review VM requests and policies
 	@bash vm/virtualbox/manage.sh $@
 
 # -- VM management

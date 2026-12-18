@@ -283,6 +283,53 @@ class IntegrationTests(unittest.TestCase):
             if expected == 403:
                 self.assertFalse(sent)
 
+    def test_issue_writes(self):
+        from unittest.mock import MagicMock
+
+        token = "github_" + "pat_synthetic"
+        with patch(
+            "sys.stdin", io.StringIO(json.dumps({"token": token, "repositories": ["demo/a"]}))
+        ):
+            self.admin.main("github")
+        for method, path, data, ordinary, allowed in (
+            ("POST", "a/issues", {"title": "Test", "body": "Details"}, True, True),
+            ("POST", "a/issues/12/comments", {"body": "Text"}, False, True),
+            (
+                "PATCH",
+                "a/issues/12",
+                {"state": "closed", "labels": ["bug"], "body": "fix"},
+                True,
+                True,
+            ),
+            ("PATCH", "a/issues/12", {"state": "open"}, True, True),
+            ("PATCH", "a/issues/12", {"state": "closed"}, False, False),
+            ("PATCH", "a/issues/12", {"assignees": ["demo"]}, True, False),
+            ("POST", "b/issues", {"title": "Test"}, True, False),
+            ("POST", "a/issues?override=1", {"title": "Test"}, True, False),
+            ("DELETE", "a/issues/12", {}, True, False),
+            ("PUT", "a/pulls/12/merge", {}, True, False),
+        ):
+            with self.subTest(path=path, method=method):
+                client, peer = MagicMock(), MagicMock()
+                raw = json.dumps(data).encode()
+                client.recv.side_effect = [
+                    f"{method} /repos/demo/{path} HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: {len(raw)}\r\n\r\n".encode(),
+                    raw,
+                ]
+                peer.recv.return_value = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                with patch.object(self.https, "ordinary_issue", return_value=ordinary):
+                    self.https.exchange(client, peer, "api.github.com")
+                result = b"".join(c.args[0] for c in client.sendall.call_args_list)
+                self.assertNotIn(token.encode(), result)
+                if allowed:
+                    sent = b"".join(c.args[0] for c in peer.sendall.call_args_list)
+                    self.assertIn(token.encode(), sent)
+                    self.assertEqual(json.loads(sent.split(b"\r\n\r\n", 1)[1]), data)
+                else:
+                    peer.sendall.assert_not_called()
+                    self.assertIn(b"403 Forbidden", result)
+                    self.assertIn(b"Sandbox proxy", result)
+
     def test_clients(self):
         base = "https://" + self.host
         host, port = self.proxy.server_address

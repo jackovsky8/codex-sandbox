@@ -9,7 +9,7 @@ marker=/etc/codex-sandbox
 }
 pending=$marker/first-boot-pending
 if [[ $1 == install && $EUID == 0 ]]; then
-    if [[ ! -e $marker/review-v17 || -f $pending ]]; then
+    if [[ ! -e $marker/review-v19 || -f $pending ]]; then
         update=$(dirname "$(dirname "$(realpath "$0")")")
         cd "$update"
         dest=/opt/codex-sandbox
@@ -49,7 +49,7 @@ if [[ $1 == install && $EUID == 0 ]]; then
             as_user make -C "$dest" start
             as_user make -C "$dest" security-test
         fi
-        touch "$marker/review-v17"
+        touch "$marker/review-v19"
     fi
     install -o root -g root -m 755 "$0" "$helper"
     rule=$(mktemp)

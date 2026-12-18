@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import copy
 import difflib
 import fcntl
 import hashlib
@@ -63,14 +64,27 @@ def pin(api, ref):
 
 
 @contextlib.contextmanager
-def journal():
+def journal(operator=False, snapshot=False):
     with (ROOT / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if operator else 0))
+        except BlockingIOError:
+            require(snapshot, "Broker busy with another operation. Retry after it completes.")
+            # Long Compose operations hold the lifecycle lock. Review a consistent
+            # copy without allowing a decision to race startup or revocation.
+            with (
+                contextlib.closing(sqlite3.connect(ROOT / "requests.db")) as source,
+                contextlib.closing(sqlite3.connect(":memory:")) as copy_db,
+            ):
+                source.backup(copy_db)
+                yield copy_db
+            return
         with contextlib.closing(sqlite3.connect(ROOT / "requests.db")) as db, db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, scope TEXT, body TEXT, status TEXT, pins TEXT, stamp INTEGER);
             CREATE TABLE IF NOT EXISTS artifacts(id TEXT, service TEXT, image TEXT, PRIMARY KEY(id,service));
             CREATE TABLE IF NOT EXISTS projects(scope TEXT PRIMARY KEY,id TEXT);
+            CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, scope TEXT, spec TEXT, uses INTEGER DEFAULT 0, last INTEGER);
             CREATE TABLE IF NOT EXISTS events(stamp INTEGER, action TEXT, id TEXT);
             """)
             yield db
@@ -81,12 +95,194 @@ def record(db, action, key):
     db.execute("DELETE FROM events WHERE rowid <= (SELECT max(rowid) FROM events)-2000")
 
 
+def artifact(path):
+    return path.endswith((".jar", ".class", ".war", ".ear", ".so", ".dll", ".wasm", ".exe"))
+
+
+def eligible(body):
+    """Offer literal, non-overlapping COPY trees from packaging builds only."""
+    choices = []
+    if not body["scope"].startswith("compose-"):
+        return choices
+    for service, spec in body["services"].items():
+        build = spec.get("build")
+        if not build:
+            continue
+        paths = build["snapshot"]["files"]
+        if "Dockerfile" not in paths or "dockerfile" in build:
+            return []
+        roots = []
+        for step in build["steps"]:
+            if step.startswith("RUN "):
+                return []
+            if not step.startswith("COPY "):
+                continue
+            match = re.fullmatch(
+                r"COPY +([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)/? +[A-Za-z0-9_./-]+",
+                step,
+            )
+            if not match:
+                return []
+            root = match[1] + "/"
+            if any(root.startswith(other) or other.startswith(root) for other in roots):
+                return []
+            roots.append(root)
+            if any(path.startswith(root) and artifact(path) for path in paths):
+                choices.append([service, root])
+    return sorted(choices)
+
+
+def fingerprint(body, paths):
+    if not paths:
+        return digest(body)
+    options = eligible(body)
+    if any(pair not in options for pair in paths):
+        return None
+    fixed = copy.deepcopy(body)
+    for service, root in paths:
+        entries = fixed["services"][service]["build"]["snapshot"]["files"]
+        for path in list(entries):
+            if path.startswith(root) and artifact(path):
+                del entries[path]
+    for service in {pair[0] for pair in paths}:
+        entries = fixed["services"][service]["build"]["snapshot"]["files"]
+        # Crossing the chunk threshold must not change unchanged file identities.
+        for path, value in entries.items():
+            entries[path] = (
+                value["sha256"]
+                if isinstance(value, dict)
+                else hashlib.sha256(base64.b64decode(value, validate=True)).hexdigest()
+            )
+    return digest([fixed, paths])
+
+
+def policy(body, pins, paths, stamp):
+    return dict(
+        scope=body["scope"],
+        services=sorted(body.get("services", {})),
+        pins=pins,
+        paths=paths,
+        fingerprint=fingerprint(body, paths),
+        approved=stamp,
+    )
+
+
+def validate(spec):
+    require(set(spec) == {"scope", "services", "pins", "paths", "fingerprint", "approved"})
+    require(re.fullmatch(r"(compose|image|test|probe)-[a-z0-9][a-z0-9_-]{0,62}", spec["scope"]))
+    require(type(spec["approved"]) is int and re.fullmatch("[a-f0-9]{64}", spec["fingerprint"]))
+    services = spec["services"]
+    require(
+        isinstance(services, list)
+        and services == sorted(set(services))
+        and all(re.fullmatch("[a-z0-9][a-z0-9_-]{0,62}", n) for n in services)
+    )
+    paths = spec["paths"]
+    require(isinstance(paths, list) and (not paths or spec["scope"].startswith("compose-")))
+    for name, root in paths:
+        require(name in services and re.fullmatch(r"([A-Za-z0-9_][A-Za-z0-9_.-]*/)+", root))
+    require(isinstance(spec["pins"], dict) and spec["pins"])
+    for ref, pinned in spec["pins"].items():
+        require(reference(ref) == ref and reference(pinned) == pinned and "@" in pinned)
+        require(ref == pinned if "@" in ref else ref.rsplit(":", 1)[0] == pinned.split("@")[0])
+
+
+def grant(db, key, spec):
+    validate(spec)
+    db.execute(
+        "INSERT OR REPLACE INTO grants(id,scope,spec) VALUES(?,?,?)",
+        (key, spec["scope"], canonical(spec)),
+    )
+
+
+def used(db, key, body):
+    db.execute("UPDATE grants SET uses=uses+1,last=? WHERE id=?", (int(time.time()), key))
+    record(db, "use " + digest(body), key)
+
+
+def matches(body, spec):
+    return (
+        body["scope"] == spec["scope"]
+        and sorted(body.get("services", {})) == spec["services"]
+        and sorted(body["images"]) == sorted(spec["pins"])
+        and fingerprint(body, spec["paths"]) == spec["fingerprint"]
+    )
+
+
+def verify_body(db, key, body):
+    if digest(body) != key:
+        row = db.execute("SELECT spec FROM grants WHERE id=?", (key,)).fetchone()
+        require(
+            row and (body.get("unbound") or matches(body, json.loads(row[0]))), "Request changed"
+        )
+
+
+def transfer(db, req):
+    current = dict(
+        db.execute("SELECT id,spec FROM grants JOIN requests USING(id) WHERE status='approved'")
+    )
+    if req["action"] == "export":
+        return {"version": 1, "policies": {k: json.loads(v) for k, v in sorted(current.items())}}
+    bundle = req["bundle"]
+    require(
+        set(bundle) == {"version", "policies"}
+        and bundle["version"] == 1
+        and isinstance(bundle["policies"], dict),
+        "Invalid policy bundle",
+    )
+    require(
+        req["previous"] == digest(transfer(db, {"action": "export"})),
+        "Policies changed during review",
+    )
+    for key, spec in bundle["policies"].items():
+        validate(spec)
+        require(re.fullmatch("[a-f0-9]{64}", key) and (spec["paths"] or key == spec["fingerprint"]))
+        if current.get(key) == canonical(spec):
+            continue
+        row = db.execute("SELECT status,body FROM requests WHERE id=?", (key,)).fetchone()
+        require(
+            not row or row[0] == "pending" and matches(json.loads(row[1]), spec),
+            "Existing decision conflicts with import: " + key[:12],
+        )
+        if not row:
+            stub = dict(scope=spec["scope"], images=sorted(spec["pins"]), unbound=True)
+            db.execute(
+                "INSERT INTO requests VALUES(?,?,?,'pending','{}',?)",
+                (key, spec["scope"], canonical(stub), spec["approved"]),
+            )
+        grant(db, key, spec)
+        decide(db, key, "approved", spec["pins"])
+        record(db, "import", key)
+    return {"result": "Policies imported"}
+
+
 def submit(db, body):
     raw = canonical(body)
     require(len(raw) <= MAX, "Snapshot exceeds 8 MiB")
     key = digest(body)
     row = db.execute("SELECT status,pins FROM requests WHERE id=?", (key,)).fetchone()
+    if row and row[0] in ("rejected", "revoked"):
+        return key, row[0], {}
+    for ident, raw_spec, stored in db.execute(
+        "SELECT id,spec,body FROM grants JOIN requests USING(id) WHERE grants.scope=? AND status='approved' ORDER BY id=? DESC,id",
+        (body["scope"], key),
+    ):
+        spec = json.loads(raw_spec)
+        if not matches(body, spec):
+            continue
+        if json.loads(stored).get("unbound"):
+            db.execute("UPDATE requests SET body=? WHERE id=?", (raw, ident))
+        if row and row[0] == "pending" and ident != key:
+            db.execute("DELETE FROM requests WHERE id=?", (key,))
+        used(db, ident, body)
+        return ident, "approved", spec["pins"]
     if row:
+        require(
+            not db.execute(
+                "SELECT 1 FROM grants WHERE id=? AND ?='approved'", (key, row[0])
+            ).fetchone(),
+            "Policy mismatch",
+        )
         return key, row[0], json.loads(row[1])
     if body["scope"].startswith("compose-"):
         for (prior,) in db.execute(
@@ -114,7 +310,7 @@ def lookup(db, key):
     require(len(rows) == 1, "Unknown or ambiguous request")
     ident, raw, status, pins = rows[0]
     body = json.loads(raw)
-    require(digest(body) == ident, "Request changed")
+    verify_body(db, ident, body)
     return ident, body, status, json.loads(pins)
 
 
@@ -170,7 +366,7 @@ def groups(db):
         "SELECT id,body,status,pins FROM requests ORDER BY stamp,id"
     ):
         body = json.loads(raw)
-        require(key == digest(body), "Request changed")
+        verify_body(db, key, body)
         group = key
         variant = None
         if state == "pending" and body["scope"].startswith("probe-"):
@@ -197,7 +393,16 @@ def present(db, item):
     if item["variants"]:
         clean = {"arguments": json.loads(summary(item["variants"])), **clean}
         title += f" ({len(item['variants'])} variants)"
-    details = {"digests": item["pins"], **clean}
+    info = db.execute("SELECT spec,uses,last FROM grants WHERE id=?", (item["id"],)).fetchone()
+    spec = json.loads(info[0]) if info else None
+    choices = [] if body.get("unbound") or (spec and spec["paths"]) else eligible(body)
+    details = {"digests": item["pins"]}
+    if info:
+        title += " [rebuild]" if spec["paths"] else " [exact]"
+        details.update(policy=spec, uses=info[1], last_used=info[2])
+    if choices:
+        details["eligible COPY directories"] = choices
+    details.update(clean)
     artifacts = dict(db.execute("SELECT service,image FROM artifacts WHERE id=?", (item["id"],)))
     if artifacts:
         details["artifacts"] = artifacts
@@ -221,14 +426,23 @@ def present(db, item):
         id=item["id"],
         title=title,
         status=status if status in ("approved", "pending") else "denied",
-        version=digest([item["members"], status, item["pins"]]),
+        choices=choices,
+        version=digest([item["members"], status, item["pins"], spec]),
         details=details,
     )
 
 
 def review(client, req):
     action = req["action"]
-    with journal() as db:
+    with journal(operator=True, snapshot=action in ("list", "inspect", "export")) as db:
+        for key, raw, pins, stamp in db.execute(
+            "SELECT id,body,pins,stamp FROM requests WHERE status='approved' AND id NOT IN (SELECT id FROM grants)"
+        ).fetchall():
+            body = json.loads(raw)
+            verify_body(db, key, body)
+            grant(db, key, policy(body, json.loads(pins), [], stamp))
+        if action in ("export", "import"):
+            return transfer(db, req)
         items = groups(db)
         if action == "list":
             return [present(db, x) for x in items]
@@ -244,6 +458,23 @@ def review(client, req):
                 return current
         else:
             require(req.get("version") == current["version"], "Review first")
+            if action == "trust":
+                paths = req["paths"]
+                require(
+                    item["status"] in ("pending", "approved")
+                    and paths
+                    and isinstance(paths, list)
+                    and all(pair in current["choices"] for pair in paths),
+                    "Invalid artifact selection",
+                )
+                require(
+                    set(item["pins"]) == set(item["body"]["images"]), "Review image digests first"
+                )
+                grant(db, key, policy(item["body"], item["pins"], sorted(paths), int(time.time())))
+                if item["status"] == "pending":
+                    decide(db, key, "approved", item["pins"])
+                record(db, "trusted", key)
+                return {"result": "Trusted application rebuilds"}
             state = {
                 "approve": "approved",
                 "reject": "rejected",
@@ -257,15 +488,27 @@ def review(client, req):
             for member in item["members"]:
                 if action == "restore":
                     require(current["status"] == "denied")
+                    if item["body"].get("unbound") or digest(item["body"]) != member:
+                        db.execute("DELETE FROM requests WHERE id=?", (member,))
+                        db.execute("DELETE FROM grants WHERE id=?", (member,))
+                        record(db, "cleared", member)
+                        continue
+                    db.execute("DELETE FROM grants WHERE id=?", (member,))
                     db.execute(
                         "UPDATE requests SET status='pending',pins='{}' WHERE id=?", (member,)
                     )
                     record(db, "restored", member)
                 else:
                     decide(db, member, state, item["pins"])
+                    if state == "approved":
+                        grant(
+                            db,
+                            member,
+                            policy(lookup(db, member)[1], item["pins"], [], int(time.time())),
+                        )
     if action == "review":
         pins = {ref: pin(client.api, ref) for ref in item["body"]["images"]}
-        with journal() as db:
+        with journal(operator=True) as db:
             fresh = next((x for x in groups(db) if key in x["members"]), None)
             require(
                 fresh and present(db, fresh)["version"] == current["version"],

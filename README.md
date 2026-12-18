@@ -81,6 +81,24 @@ Run `make approvals` for Docker requests or `make proxy-requests` for internet a
 
 Review the exact digests, arguments, permissions and file hashes. Inspect the corresponding files privately. Choose Yes with an arrow and press Enter to confirm. The default is No. Both queues refresh every five seconds and pause while you confirm. Changed selections require a fresh review.
 
+### Trust application rebuilds
+
+Run `make remote` to upgrade an existing VM after finishing active work. Start the intended Compose project inside the sandbox first. Use a stable project name with `docker compose -p disposable-api -f /workspace/STAGE/compose.yml up -d --build` and keep service names stable.
+
+On the host, open `make approvals` for pending requests or `make policies` for approved ones. Use **A** for exact approval or **T** to trust future compiled code. Select literal COPY directories with Space, press Enter, inspect the pinned images and configuration, and confirm. **R** revokes the policy and removes its instances. Details show the approval and last-use times (Unix seconds) and authorization count.
+
+Only single-stage offline packaging builds with the default Dockerfile, no RUN, and simple non-overlapping COPY sources qualify. For example, `COPY quarkus-app/ ./` lets you select `quarkus-app/` for the API service. Within selected directories only files ending in `.jar`, `.class`, `.war`, `.ear`, `.so`, `.dll`, `.wasm` or `.exe` may vary. Extensions identify candidates and cannot establish that their contents are safe. **This grants permission to run new executable code** with the approved runtime access. Keep secrets out of artifacts. Changing the Dockerfile, other files, mounts, runtime settings or image reference needs review. The broker keeps the approved digest even if a registry tag moves. To change it, submit an explicit new digest.
+
+The staging parent can change. An unchanged build reuses its local image. New artifacts rebuild on the next up. Changing to a different policy still requires taking the previous project down.
+
+### Back up Docker approvals
+
+Run `make approvals-export` on the host before VM recreation. Keep the Git-ignored `.vm/policies/docker-policies.json`, its `.sig` companion and `.vm/keys/policy-signing-key` private. They survive normal VM destruction. Export replaces the previous backup. The signed file contains exact and rebuild fingerprints, service names, selected paths, timestamps and image pins. It omits file contents, environment values, pending requests, denials, proxy decisions and credentials.
+
+On managed version 17 VMs with a local recovery file, export and diff use the existing administrator SSH helper to read exact decisions directly from a read-only broker database snapshot. Import and trusted rebuilds require the upgrade.
+
+After `make remote`, run `make approvals-diff` and then `make approvals-import`. Check the signed backup against the active policies and type `IMPORT` once. Import adds missing policies and refuses conflicting decisions. A signature proves origin, not freshness. Refresh the backup after revoking access and avoid restoring obsolete backups. No policy file is loaded automatically.
+
 For scripts use `make approvals PLAIN=1` or `make proxy-requests PLAIN=1`. Redirected output also selects plain mode. The ID commands remain available, including `make approval-show REQUEST=id` and `make approve REQUEST=id`. A changed Compose project supersedes its pending configuration. Approved policies remain valid until revoked.
 
 | Host command             | Purpose                                           |
@@ -120,7 +138,7 @@ Only the service image is used. Service environment variables, dependencies, vol
 
 - The sandbox wrapper uses the Docker Compose plugin to render configuration. The broker reconstructs a constrained Compose project and uses Compose for execution. Use global `-f`, `-p`, `--profile`, `--env-file` or `--project-directory` before the subcommand. Startup is detached. Use a dedicated test file if the original stack needs unsupported settings.
 - Each project has one isolated network. Supported features include service dependencies, health checks, completed init jobs, named volumes and read-only workspace file snapshots. Use a numeric non-root UID:GID. The default is `1000:1000`. Restart policies are forced off. Custom routing, outbound networks, privileged features, host paths and arbitrary exec are unavailable.
-- Use explicit tags or SHA256 digests on Docker Hub, Quay or GHCR. A change to a command, entrypoint, test environment value, health check, build input or mounted snapshot needs approval. Use disposable test values. The full approved request is private to the broker.
+- Use explicit tags or SHA256 digests on Docker Hub, Quay or GHCR. A change to a command, entrypoint, test environment value, health check, untrusted build input or mounted snapshot needs approval. Use disposable test values. The full approved request is private to the broker.
 - Builds use one offline stage with an approved digest-pinned base. Stage a clean context under `/workspace` with a Dockerfile and precompiled artifacts. The raw limit is 256 MiB per service and 2,048 files, including a Dockerfile of at most 5 MiB. Above 5 MiB the client transfers artifacts as verified 1 MiB chunks. The project manifest still has an 8 MiB encoded limit. See [supported build operations](sandbox/sandbox-toolchains/SKILL.md#staged-docker-builds).
 - Limits are 12 services per project, 24 managed project and Testcontainers instances in aggregate and 64 active port mappings. Project containers use one CPU, 1 GiB memory and 256 PIDs each. Instances expire after four hours. Use separate VMs for mutually untrusted projects.
 
@@ -293,7 +311,7 @@ gh pr create --help
 ### Limit GitHub access to selected repositories
 
 1. If you previously used browser login inside Codex, run `gh auth logout --hostname github.com` there and [revoke the GitHub CLI OAuth grant](https://github.com/settings/applications) in your browser. Revocation can also affect your other GitHub CLI sessions.
-2. On the host, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose the resource owner, a short expiration and **Only select repositories**. Grant **Contents** read access for cloning or read and write for pushing. Add **Pull requests** read and write for creating PRs. Leave other optional permissions disabled.
+2. On the host, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose the resource owner, a short expiration and **Only select repositories**. Grant **Contents** read access for cloning or read and write for pushing. Add **Pull requests** read and write for creating PRs. For issue management grant **Issues** read and write. Leave other optional permissions disabled.
 3. Run `make remote` to upgrade an older VM. The upgrade retires broad GitHub rules. Run `make proxy-auth-github` on the host. Enter comma-separated `OWNER/REPO` names and the token at the hidden prompt. Review the list and type `APPROVE`. Repeat to rotate or change repositories.
 4. Approve outbound access separately with `make proxy-requests` if needed. Inside the sandbox, use HTTPS and an already pushed branch for PR creation.
 
@@ -307,7 +325,19 @@ The host queries GitHub over HTTPS, rejects extra private repositories reported 
 
 The token travels over pinned SSH on stdin and persists in the private VM rules volume until removed or the VM is destroyed. Use `make proxy-auth-github-list` to inspect names and `make proxy-auth-github-remove` to remove both rules. Revoke retired tokens on GitHub separately. Every sandbox process can exercise these permissions. Local commits require no token.
 
-With enrollment enabled, the sandbox gh wrapper supplies a placeholder and uses Git HTTPS or REST for the commands above. Run each command with `--help` for supported flags. Other commands pass through to gh. Global GraphQL requests and unrelated writes are blocked. Only selected Git smart HTTP requests, repository metadata and simple REST reads, and PR creation receive credentials. Public reads remain anonymous outside the selection. Git LFS and commands requiring GraphQL are unsupported.
+With enrollment enabled, the sandbox gh wrapper supplies a placeholder and uses Git HTTPS or REST for the commands above. Run each command with `--help` for supported flags. Other commands pass through to gh. Global GraphQL requests and unrelated writes are blocked. Only selected Git smart HTTP requests, repository metadata and simple REST reads, PR creation and the issue operations below receive credentials. Public reads remain anonymous outside the selection. Git LFS and commands requiring GraphQL are unsupported.
+
+Use `gh api` for issue writes. The standard `gh issue` commands can require GraphQL. Use the actual selected repository and issue number.
+
+```sh
+gh api repos/OWNER/REPO/issues -X POST -f title="Bug" -f body="Steps"
+gh api repos/OWNER/REPO/issues/123/comments -X POST -f body="Update"
+gh api repos/OWNER/REPO/issues/123 -X PATCH -f body="Revised description" -f 'labels[]=bug'
+gh api repos/OWNER/REPO/issues/123 -X PATCH -f state=closed
+gh api repos/OWNER/REPO/issues/123 -X PATCH -f state=open
+```
+
+Labels replace the entire list. Comments also work on pull requests. The proxy verifies issue numbers before edits and rejects pull request edits, deletes, merges and unsupported fields. Every sandbox process can use allowed writes on selected repositories if the token grants access.
 
 ### Bubblewrap cannot create a namespace
 

@@ -47,7 +47,7 @@ connection=(-F /dev/null -o ConnectTimeout=10 -o IdentitiesOnly=yes
 echo 'Waiting for provisioning...'
 check=''
 if [[ $action == remote ]]; then
-    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v17 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
+    check='if ! test -x /usr/local/bin/codex-remote || ! test -f /etc/codex-sandbox/launcher-v4 || ! test -f /etc/codex-sandbox/review-v19 || test -f /etc/codex-sandbox/first-boot-pending; then exit 42; fi'
 fi
 status=0
 ssh -T -o StrictHostKeyChecking="$strict" "${connection[@]}" "

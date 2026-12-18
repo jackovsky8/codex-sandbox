@@ -89,7 +89,7 @@ source vm/virtualbox/remote.sh
             self.assertIn("startvm example --type headless", result)
             self.assertIn("first-boot-pending", result)
             self.assertIn("launcher-v4", result)
-            self.assertIn("review-v17", result)
+            self.assertIn("review-v19", result)
             self.assertIn("cloud-init status --wait --long", result)
             self.assertIn("StrictHostKeyChecking=yes", result)
             self.assertIn("sudo -n -H -u sandbox", result)

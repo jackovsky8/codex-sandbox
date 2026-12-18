@@ -129,7 +129,16 @@ def github_header(host, method, target):
                 method in (b"GET", b"HEAD")
                 and re.fullmatch(rb"(?:/[a-zA-Z0-9_-]+)*", match[2] or b"")
             )
-            or (method == b"POST" and match[2] == b"/pulls" and not query)
+            or (
+                method == b"POST"
+                and not query
+                and re.fullmatch(rb"/(?:pulls|issues(?:/[1-9][0-9]*/comments)?)", match[2] or b"")
+            )
+            or (
+                method == b"PATCH"
+                and not query
+                and re.fullmatch(rb"/issues/[1-9][0-9]*", match[2] or b"")
+            )
         ):
             return None
         value = "Bearer " + token
